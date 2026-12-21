@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Legend RPG 자동 사냥 봇</title>
+<style>
+  :root {
+    --bg: #14121c;
+    --card: #1f1c2b;
+    --line: #34304a;
+    --text: #ece8f6;
+    --dim: #a9a3bd;
+    --nec: #b98cff;
+    --arc: #7fdc8c;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: 16px/1.65 system-ui, -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+  }
+  main { max-width: 760px; margin: 0 auto; padding: 32px 18px 60px; }
+  h1 { font-size: 26px; margin: 0 0 6px; }
+  .sub { color: var(--dim); margin: 0 0 26px; }
+  h2 { font-size: 19px; margin: 34px 0 12px; }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    padding: 18px 20px;
+    margin: 12px 0;
+  }
+  .bms { display: flex; gap: 14px; flex-wrap: wrap; margin: 8px 0 4px; }
+  a.bm {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 12px 20px;
+    border-radius: 12px;
+    font-weight: 700;
+    font-size: 17px;
+    text-decoration: none;
+    color: #14121c;
+    cursor: grab;
+  }
+  a.bm.nec { background: var(--nec); }
+  a.bm.arc { background: var(--arc); }
+  ol { padding-left: 22px; margin: 6px 0; }
+  li { margin: 6px 0; }
+  kbd {
+    background: #2c2840;
+    border: 1px solid var(--line);
+    border-bottom-width: 2px;
+    border-radius: 6px;
+    padding: 1px 7px;
+    font: 14px ui-monospace, monospace;
+  }
+  .note { color: var(--dim); font-size: 14px; }
+  .warn { border-color: #6b4a2a; background: #2a2118; }
+  button.copy {
+    background: #2c2840;
+    color: var(--text);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 6px 12px;
+    font: inherit;
+    font-size: 14px;
+    cursor: pointer;
+    margin: 4px 8px 4px 0;
+  }
+  a { color: #c9b2ff; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Legend RPG 자동 사냥 봇</h1>
+  <p class="sub">게임 화면에서 북마크를 한 번 누르면 봇이 켜져요. 설치할 것 없음 · 크롬북 OK · 봇은 늘 최신판으로 불러와요.</p>
+
+  <h2>1. 북마크 만들기 (처음 한 번)</h2>
+  <div class="card">
+    <ol>
+      <li>북마크바를 켜요: <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>B</kbd></li>
+      <li>아래 버튼을 <b>끌어서 북마크바에 놓아요</b> (누르지 말고 끌기).</li>
+    </ol>
+    <div class="bms">
+      <a class="bm nec" id="bm-nec" href="#">💀 네크로맨서 봇</a>
+      <a class="bm arc" id="bm-arc" href="#">🏹 궁수 봇</a>
+    </div>
+    <p class="note">끌어지지 않으면: 아무 페이지나 북마크(<kbd>Ctrl</kbd>+<kbd>D</kbd>)한 뒤 "수정"에서 URL 칸에 아래 코드를 붙여 넣어요.</p>
+    <button class="copy" data-job="nec">네크로맨서 코드 복사</button>
+    <button class="copy" data-job="arc">궁수 코드 복사</button>
+    <span class="note" id="copied"></span>
+  </div>
+
+  <h2>2. 쓰는 법</h2>
+  <div class="card">
+    <ol>
+      <li>게임을 열고 로그인해서 <b>시작</b>해요.<br />
+        <a href="https://ailen6161.github.io/Legend-RPG/" target="_blank" rel="noopener">게임 주소</a>로 하면 늘 최신 게임이라 html 파일을 바꿀 필요가 없어요. (html 파일로 열어도 돼요)</li>
+      <li>북마크바의 <b>💀 네크로맨서 봇</b>을 눌러요. 화면 위 가운데에 봇 창이 뜨면 끝.</li>
+      <li><kbd>F8</kbd> 또는 봇 창 버튼으로 켜기/끄기. 게임을 새로고침하면 봇도 꺼지니 북마크를 다시 눌러요.</li>
+    </ol>
+    <p class="note">전직 전 캐릭터는 누른 북마크의 직업으로 Lv.10에 전직해요. 이미 전직한 캐릭터는 그 직업(궁수·네크로맨서)으로 해요.</p>
+  </div>
+
+  <h2>봇이 하는 일</h2>
+  <div class="card">
+    <ul>
+      <li><b>레벨에 맞는 사냥터 자동 사냥</b>: 이동 · 사냥 · 물약 · 장비 장착/강화 · 전직 · 2차 스킬(Lv.100) · 궁극기(Lv.300) · 접속 보상</li>
+      <li><b>보스 자동 사냥</b>: 5분 안에 잡을 수 있고 한 방에 죽지 않을 보스만. 죽으면 그 보스는 30분 쉬어요.</li>
+      <li><b>네크로맨서</b>: 낫으로 한 대 때려 표시 → 스켈레톤 · 강화 · 거대 해골, 몬스터가 붙으면 피하면서 소환수에게 맡겨요.
+        사냥터는 "초당 경험치 × 안전"이 가장 좋은 곳을 골라요.</li>
+      <li>봇 창에서 사냥터·보스 하나만 고르기, 공격 보조 모드(이동은 내가)도 쓸 수 있어요.</li>
+    </ul>
+  </div>
+
+  <h2>켜 둘 때 꼭</h2>
+  <div class="card warn">
+    <ul>
+      <li><b>화면이 꺼지거나 절전 모드로 가면 봇도 멈춰요.</b> 크롬북: 설정 → 기기 → 전원 → "유휴 상태일 때" <b>디스플레이 켜 두기</b>,
+        "덮개를 닫으면 절전 모드" <b>끄기</b>, 그리고 충전기를 꽂아 두세요.</li>
+      <li>다른 탭을 보거나 창을 내려도 돌지만, 크롬 <b>메모리 절약 모드</b>가 탭을 잠재울 수 있어요:
+        크롬 설정 → 성능 → "항상 활성 상태로 유지할 사이트"에 <code>ailen6161.github.io</code> 추가.</li>
+      <li><b>같은 계정을 두 곳에서 동시에 켜지 마세요</b> (저장이 서로 덮어써져요). 계정이 다르면 여러 개 같이 돌려도 돼요.</li>
+    </ul>
+  </div>
+</main>
+<script>
+  /* 봇 파일은 이 페이지와 같은 곳(깃허브 페이지)의 bot.js. 누를 때마다 최신판을 불러와요 */
+  var BOT = new URL("bot.js", location.href).href;
+  function code(job) {
+    return (
+      "javascript:(function(){if(window.__ARCBOT){alert('봇이 이미 켜져 있어요 (F8로 켜기/끄기)');return}" +
+      "localStorage.setItem('arcbot_job','" + job + "');" +
+      "var s=document.createElement('script');s.src='" + BOT + "?t='+Date.now();" +
+      "s.onerror=function(){alert('봇을 못 불러왔어요. 인터넷을 확인해 주세요')};" +
+      "document.body.appendChild(s)})()"
+    );
+  }
+  ["nec", "arc"].forEach(function (j) {
+    var a = document.getElementById("bm-" + j);
+    a.href = code(j);
+    a.addEventListener("click", function (e) {
+      e.preventDefault();
+      alert("이 버튼은 누르지 말고 북마크바로 끌어다 놓아 주세요.\n그다음 게임 화면에서 북마크를 눌러요.");
+    });
+  });
+  document.querySelectorAll("button.copy").forEach(function (b) {
+    b.addEventListener("click", function () {
+      navigator.clipboard.writeText(code(b.dataset.job)).then(function () {
+        document.getElementById("copied").textContent = "복사했어요";
+      });
+    });
+  });
+</script>
+</body>
+</html>
