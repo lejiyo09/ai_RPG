@@ -1,0 +1,19 @@
+# 렌더 Blueprint: 저장소에 이 파일이 있으면 New → Blueprint 로 한 번에 만들 수 있어요.
+services:
+  - type: web
+    name: nec-bot
+    runtime: docker
+    plan: standard          # 2GB. 크롬이 메모리를 약 470MB 써서 512MB 요금제(free/starter)는 꺼질 수 있어요
+    healthCheckPath: /healthz
+    autoDeploy: true
+    envVars:
+      - key: STUDENT_ID     # 학번 8자리
+        sync: false
+      - key: PASSWORD       # 게임 비밀번호
+        sync: false
+      - key: NICK           # 게임 닉네임
+        sync: false
+      - key: JOB            # nec = 네크로맨서, arc = 궁수
+        value: nec
+      - key: STATUS_KEY     # 상태 페이지 비밀 키 (아무 긴 글자)
+        generateValue: true

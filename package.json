@@ -1,0 +1,9 @@
+{
+  "name": "legend-rpg-bot-server",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Legend RPG 궁수·네크로맨서 자동 사냥을 서버(렌더)에서 화면 없이 24시간 돌리는 실행기",
+  "main": "runner.js",
+  "scripts": { "start": "node runner.js" },
+  "dependencies": { "playwright": "1.66.1" }
+}

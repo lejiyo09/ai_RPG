@@ -1,0 +1,2369 @@
+/* Legend RPG 자동 사냥 · 궁수 / 네크로맨서 (2026.12.21 패치 대응판)
+   - 페이지(게임)와 같은 자바스크립트 공간(world: MAIN)에서 돌아요. 게임 함수(statAdd, equip, skill …)와
+     게임 화면의 버튼(포탈, 여행 안내인, 퀘스트, 대장간, 상점, 전직 교관)을 사람이 누르는 것처럼 사용해요.
+   - 목표: 서버 최강. 레벨표대로 초원 → 고블린 숲 → 스켈레톤 → 골렘 → 용암 지대 → 산 → 바다 → 천공의 섬,
+     2차 스킬(Lv.100) · 궁극기(Lv.300) 배우기, Q·E·R 스킬, 서서 쏘기 치명타, 신화 장비 장착·강화, 접속 보상·일일 퀘스트.
+   - F8: 켜기/끄기. 화면 위 가운데 작은 창에 지금 하는 일이 나와요. */
+(function () {
+  "use strict";
+  if (window.__ARCBOT) return;
+  window.__ARCBOT = true;
+
+  var tries = 0,
+    boot = setInterval(function () {
+      if (gameReady()) {
+        clearInterval(boot);
+        init();
+      } else if (++tries > 240) clearInterval(boot); /* 2분 동안 게임이 안 보이면 이 페이지는 게임이 아님 */
+    }, 500);
+
+  function gameReady() {
+    try {
+      return (
+        typeof P === "object" &&
+        typeof mobs !== "undefined" &&
+        typeof blocked === "function" &&
+        typeof ZDEST !== "undefined" &&
+        typeof statAdd === "function" &&
+        typeof PORTALS !== "undefined" &&
+        /* 게임 파일이 다 읽힌 뒤(main.js의 xpKills)에 시작: 그 전에는 산·바다·섬 사냥터가 아직 없음 */
+        (typeof xpKills === "function" || tries > 60) &&
+        document.getElementById("c")
+      );
+    } catch (e) {
+      return false;
+    }
+  }
+
+  /* ===== 설정 ===== */
+  var LS = "arcbot_cfg_v1";
+  /* 키울 직업: 서버 실행기(JOB=nec) 또는 localStorage "arcbot_job" (arc 궁수 · nec 네크로맨서). 이미 전직했으면 그 직업 */
+  var PREF_JOB = (function () {
+    var j = window.__botJob || localStorage.getItem("arcbot_job") || "arc";
+    return j === "nec" ? "nec" : "arc";
+  })();
+  function JOBK() {
+    return P.job === "nec" || P.job === "arc" ? P.job : PREF_JOB;
+  }
+  var JOBNM = { arc: "궁수", nec: "네크로맨서" };
+  var CFG = { on: true, smith: true, buy: true, learn: true, daily: true, boss: true, target: "auto", mode: "auto", askill: true };
+  try {
+    var _c = JSON.parse(localStorage.getItem(LS) || "{}");
+    for (var k in _c) CFG[k] = _c[k];
+  } catch (e) {}
+  function saveCfg() {
+    try {
+      localStorage.setItem(LS, JSON.stringify(CFG));
+    } catch (e) {}
+  }
+
+  /* ===== 사냥터 목록 (레벨 순서) =====
+     각 사냥터: t 몬스터 · n 이름 · lv 몬스터 레벨 · need 입장 레벨 · r 사냥터 사각형 · camp 야영지(쉬는 곳)
+     · zd 여행 안내인 칸 번호 · hub "plaza"(광장에서 바로) / "lava"(용암 지대 제단) / 차원 입구 방 키(mh·oh·sk) */
+  var ZL = [],
+    zonesT = 0;
+  var BASE_T = ["slime", "bslime", "rslime", "goblin", "gknife", "orc", "skel", "archer", "sgiant", "golem1", "golem2", "golem3"];
+  var HUBS = {}; /* 차원 입구 방: 키 → {r 사각형, zd 여행 안내인 칸} */
+  function campOf(r) {
+    if (!(typeof CAMPS !== "undefined")) return null;
+    var best = null;
+    for (var k in CAMPS) {
+      var c = CAMPS[k],
+        cx = c.x + c.w / 2,
+        cy = c.y + c.h / 2;
+      if (cx < r.x || cx > r.x + r.w || cy < r.y || cy > r.y + r.h) continue;
+      if (c.w > r.w * 0.6 && c.h > r.h * 0.6) continue; /* 사냥터 전체가 안전지대인 것(입구 방)은 빼기 */
+      best = { x: cx, y: Math.min(cy, r.y + r.h - 80) };
+      break;
+    }
+    return best;
+  }
+  function zdIdx(re) {
+    for (var i = 0; i < ZDEST.length; i++) if (re.test(ZDEST[i].n)) return i;
+    return -1;
+  }
+  function buildZones() {
+    ZL = [];
+    var O = [NA, SLB, SLR, NB, GKB, GOB, NC, SKA, SKG, GLD, GLA, GLN];
+    BASE_T.forEach(function (t, i) {
+      if (!MT[t] || !ZDEST[i]) return;
+      var r = { x: O[i].x, y: O[i].y, w: NZ_W, h: NZ_H };
+      ZL.push({ t: t, n: ZDEST[i].n, lv: ZDEST[i].lv, need: 0, r: r, camp: campOf(r) || { x: ZDEST[i].x, y: ZDEST[i].y }, zd: i, hub: "plaza", gate: null });
+    });
+    var lavaZd = zdIdx(/용암/);
+    if ((typeof LVG !== "undefined"))
+      LVG.forEach(function (q) {
+        if (!MT[q.mt]) return;
+        var r = { x: q.o.x, y: q.o.y, w: NZ_W, h: NZ_H };
+        ZL.push({ t: q.mt, n: q.n, lv: q.lv, need: (ZDEST[lavaZd] && ZDEST[lavaZd].need) || 241, r: r, camp: campOf(r) || { x: q.o.x + 120, y: q.o.y + 420 }, zd: lavaZd, hub: "lava", k: q.k });
+      });
+    /* 산 · 바다 · 천공의 섬: 여행 안내인 → 입구 방(룬 타일 차원문) → 사냥터 */
+    if ((typeof DFH !== "undefined"))
+      DFH.forEach(function (h) {
+        var zd = -1;
+        for (var i = 0; i < ZDEST.length; i++) if (Math.hypot(ZDEST[i].x - h.inPt.x, ZDEST[i].y - h.inPt.y) < 300) zd = i;
+        HUBS[h.k] = { r: { x: h.o.x, y: h.o.y, w: DFH_W, h: DFH_H }, zd: zd, d: h.sky ? "s" : h.d, n: h.n };
+      });
+    function addDim(Z, W, H, isSky) {
+      for (var k in Z) {
+        var z = Z[k];
+        if (!z.mt || !MT[z.mt] || MT[z.mt].boss) continue;
+        var d = isSky ? "s" : z.d,
+          hk = null;
+        for (var h in HUBS) if (HUBS[h].d === d) hk = h;
+        if (!hk || HUBS[hk].zd < 0) continue;
+        var r = { x: z.o.x, y: z.o.y, w: W, h: H };
+        ZL.push({ t: z.mt, n: z.n, lv: z.lv, need: ZDEST[HUBS[hk].zd].need || 0, r: r, camp: campOf(r) || { x: z.o.x + 230, y: z.o.y + 830 }, zd: HUBS[hk].zd, hub: hk, k: k });
+      }
+    }
+    if ((typeof DFZ !== "undefined")) addDim(DFZ, (typeof DF_W !== "undefined") ? DF_W : 2080, (typeof DF_H !== "undefined") ? DF_H : 1664, false);
+    if ((typeof SKYZ !== "undefined")) addDim(SKYZ, (typeof SKY_W !== "undefined") ? SKY_W : 2080, (typeof SKY_H !== "undefined") ? SKY_H : 1664, true);
+    ZL.sort(function (a, b) {
+      return a.lv - b.lv;
+    });
+  }
+  /* 그 사냥터로 들어가는 포탈 (용암 제단 · 입구 방의 룬 타일) */
+  function gateOf(z) {
+    for (var i = 0; i < PORTALS.length; i++) {
+      var p = PORTALS[i];
+      if (p.to && p.to[2] === z.n && p.t !== "귀환") return p;
+    }
+    return null;
+  }
+  function zoneOpen(z) {
+    var d = ZDEST[z.zd];
+    if (!d || d.off) return false;
+    if (z.need && P.lv < z.need) return false;
+    if (z.hub === "lava" && (((typeof LV_OPEN !== "undefined") && !LV_OPEN) || ((typeof ZONE_OFF !== "undefined") && ZONE_OFF[z.k]))) return false;
+    if (z.hub !== "plaza") {
+      var g = gateOf(z);
+      if (!g || g.off || (g.need && P.lv < g.need)) return false;
+    }
+    return true;
+  }
+  function inRect(x, y, r, mg) {
+    mg = mg || 0;
+    return x >= r.x + mg && x < r.x + r.w - mg && y >= r.y + mg && y < r.y + r.h - mg;
+  }
+  function curZone() {
+    for (var i = 0; i < ZL.length; i++) if (inRect(P.x, P.y, ZL[i].r)) return i;
+    return -1;
+  }
+  function inPlaza() {
+    return P.x >= 0 && P.x < 1800 && P.y > 940 && P.y < 3040;
+  }
+  /* 용암 지대 본관(성화 제단이 있는 곳)에 있는지 */
+  function inLavaHub() {
+    return (typeof LZX !== "undefined") && P.x >= LZX && P.x < LZX + 1056 && P.y >= LZY && P.y < LZY + 1760;
+  }
+  function curHub() {
+    for (var h in HUBS) if (inRect(P.x, P.y, HUBS[h].r)) return h;
+    return null;
+  }
+  function campPt(i) {
+    return ZL[i].camp;
+  }
+  function QK(i) {
+    var t = ZL[i].t;
+    for (var k in QD) if (QD[k].mon.indexOf(t) >= 0) return k;
+    return null;
+  }
+  function MTZ(i) {
+    return MT[ZL[i].t];
+  }
+
+  /* 사냥터 고르기: 들어갈 수 있는 가장 높은 곳 → 한 마리에 12초 넘게 걸리거나 10분 안에 2번 죽으면 한 단계 아래 */
+  var killT = {}, /* 사냥터 → 최근 처치 시간(초) */
+    demote = {} /* 사냥터 → 내려간 레벨 */,
+    demoteT = {},
+    deaths = {},
+    demoteWhy = "";
+  /* 네크로맨서: 소환수 피해가 약해서 레벨이 아니라 "초당 경험치 × 안전"이 가장 좋은 사냥터 */
+  function necZone() {
+    var dps = Math.max(1, myDps()),
+      dk = typeof defK === "function" ? defK() : 2,
+      best = 0,
+      bs = -1;
+    for (var i = 0; i < ZL.length; i++) {
+      var z = ZL[i];
+      if (P.lv < (z.need || 0) || !zoneOpen(z)) continue;
+      var T = MTZ(i);
+      if (!T || !T.hp) continue;
+      var hit = (T.dmg * 100) / (100 + defTot() * dk),
+        risk = hit / Math.max(1, P.max),
+        sc = T.xp / (T.hp / dps + 3);
+      if (risk > 0.045) sc *= Math.pow(0.045 / risk, 2);
+      if (T.hp / dps > 40) sc *= 0.3;
+      if (sc > bs) {
+        bs = sc;
+        best = i;
+      }
+    }
+    return best;
+  }
+  function baseZone() {
+    var b = 0;
+    if (!P.job) return 0; /* 전직 전에는 초록 슬라임 */
+    if (P.job === "nec") return necZone();
+    for (var i = 0; i < ZL.length; i++)
+      if (P.lv >= Math.max(ZL[i].need || 0, ZL[i].lv - (ZL[i].hub === "plaza" ? 0 : 5)) && zoneOpen(ZL[i])) b = i;
+    return b;
+  }
+  function avgKill(i) {
+    var a = killT[i] || [];
+    if (a.length < 5) return 0;
+    var s = 0;
+    for (var j = 0; j < a.length; j++) s += a[j];
+    return s / a.length;
+  }
+  /* 초당 경험치 (처치 기록 5개 이상일 때만) */
+  function xpRate(i) {
+    var a = avgKill(i);
+    return a > 0 ? MTZ(i).xp / a : 0;
+  }
+  function targetZone() {
+    if (window.__arcbotForceZone >= 0) return window.__arcbotForceZone; /* 시험용 */
+    var sel = CFG.target || "auto";
+    if (sel.indexOf("z:") === 0 && P.job) {
+      /* 사냥터 지정: 들어갈 수 있으면 그곳만 */
+      for (var zi = 0; zi < ZL.length; zi++) if (ZL[zi].t === sel.slice(2) && zoneOpen(ZL[zi])) return zi;
+    }
+    var b = baseZone();
+    while (b > 0) {
+      if (demote[b] !== undefined) {
+        if (P.lv >= demote[b] + 3 || performance.now() - demoteT[b] > 6 * 60000) {
+          /* 3레벨 올랐거나 6분 지나면 다시 도전 */
+          delete demoteT[b];
+          delete demote[b];
+          killT[b] = [];
+        } else {
+          b--;
+          continue;
+        }
+      }
+      var dl = (deaths[b] || []).filter(function (t) {
+        return performance.now() - t < 10 * 60000;
+      });
+      deaths[b] = dl;
+      /* 내려가는 조건: 10분 안에 두 번 죽음, 또는 한 마리에 12초 넘게 걸리는데
+         아래 사냥터가 경험치가 더 잘 오르거나 아직 모를 때 (아래가 더 느리면 버팀) */
+      var slow = avgKill(b) > 12 && (xpRate(b - 1) === 0 || xpRate(b - 1) > xpRate(b));
+      if (slow || dl.length >= 2) {
+        demoteWhy = ZL[b].n + " → " + ZL[b - 1].n + " (" + (dl.length >= 2 ? "10분 안에 2번 죽음" : "한 마리 평균 " + avgKill(b).toFixed(1) + "초") + ", Lv." + P.lv + ")";
+        console.warn("[궁수 자동] 사냥터 내림: " + demoteWhy + " samples=" + JSON.stringify(killT[b]));
+        deaths[b] = [];
+        demote[b] = P.lv;
+        demoteT[b] = performance.now();
+        b--;
+        continue;
+      }
+      break;
+    }
+    return b;
+  }
+
+  /* ===== 길찾기 (게임의 blocked()로 16px 격자 A*) ===== */
+  var CELL = 16,
+    PR = 14,
+    wc = new Map();
+  function walk(gx, gy) {
+    var key = gx * 8192 + gy,
+      v = wc.get(key);
+    if (v === undefined) {
+      v = !blocked(gx * CELL + 8, gy * CELL + 8, PR);
+      if (wc.size > 300000) wc.clear();
+      wc.set(key, v);
+    }
+    return v;
+  }
+  function clearLine(ax, ay, bx, by, r) {
+    var d = Math.hypot(bx - ax, by - ay),
+      n = Math.ceil(d / 6);
+    for (var i = 1; i <= n; i++) {
+      var t = i / n;
+      if (blocked(ax + (bx - ax) * t, ay + (by - ay) * t, r)) return false;
+    }
+    return true;
+  }
+  function findPath(sx, sy, tx, ty) {
+    var s = [Math.floor(sx / CELL), Math.floor(sy / CELL)],
+      g = [Math.floor(tx / CELL), Math.floor(ty / CELL)];
+    if (!walk(g[0], g[1])) {
+      var found = null;
+      for (var rr = 1; rr <= 6 && !found; rr++)
+        for (var dx = -rr; dx <= rr && !found; dx++)
+          for (var dy = -rr; dy <= rr; dy++)
+            if ((Math.abs(dx) === rr || Math.abs(dy) === rr) && walk(g[0] + dx, g[1] + dy)) {
+              found = [g[0] + dx, g[1] + dy];
+              break;
+            }
+      if (!found) return null;
+      g = found;
+      tx = g[0] * CELL + 8;
+      ty = g[1] * CELL + 8;
+    }
+    var K = function (x, y) {
+        return x * 8192 + y;
+      },
+      open = [],
+      gs = new Map(),
+      from = new Map(),
+      closed = new Set();
+    function h(x, y) {
+      var a = Math.abs(x - g[0]),
+        b = Math.abs(y - g[1]);
+      return Math.max(a, b) + 0.414 * Math.min(a, b);
+    }
+    function push(n) {
+      open.push(n);
+      var i = open.length - 1;
+      while (i > 0) {
+        var p = (i - 1) >> 1;
+        if (open[p][2] <= open[i][2]) break;
+        var t = open[p];
+        open[p] = open[i];
+        open[i] = t;
+        i = p;
+      }
+    }
+    function pop() {
+      var top = open[0],
+        last = open.pop();
+      if (open.length) {
+        open[0] = last;
+        var i = 0;
+        for (;;) {
+          var l = 2 * i + 1,
+            r = l + 1,
+            m = i;
+          if (l < open.length && open[l][2] < open[m][2]) m = l;
+          if (r < open.length && open[r][2] < open[m][2]) m = r;
+          if (m === i) break;
+          var t = open[m];
+          open[m] = open[i];
+          open[i] = t;
+          i = m;
+        }
+      }
+      return top;
+    }
+    gs.set(K(s[0], s[1]), 0);
+    push([s[0], s[1], h(s[0], s[1])]);
+    var it = 0,
+      end = null,
+      D = [[1, 0, 1], [-1, 0, 1], [0, 1, 1], [0, -1, 1], [1, 1, 1.414], [1, -1, 1.414], [-1, 1, 1.414], [-1, -1, 1.414]];
+    while (open.length && it++ < 60000) {
+      var c = pop(),
+        ck = K(c[0], c[1]);
+      if (closed.has(ck)) continue;
+      closed.add(ck);
+      if (c[0] === g[0] && c[1] === g[1]) {
+        end = c;
+        break;
+      }
+      var cg = gs.get(ck);
+      for (var di = 0; di < 8; di++) {
+        var nx = c[0] + D[di][0],
+          ny = c[1] + D[di][1];
+        if (!walk(nx, ny)) continue;
+        if (D[di][2] > 1 && (!walk(c[0] + D[di][0], c[1]) || !walk(c[0], c[1] + D[di][1]))) continue;
+        var nk = K(nx, ny),
+          ng = cg + D[di][2];
+        if (gs.has(nk) && gs.get(nk) <= ng) continue;
+        gs.set(nk, ng);
+        from.set(nk, ck);
+        push([nx, ny, ng + h(nx, ny)]);
+      }
+    }
+    if (!end) return null;
+    var cells = [],
+      cur = K(end[0], end[1]),
+      sk = K(s[0], s[1]);
+    while (cur !== undefined && cur !== sk) {
+      cells.push({ x: Math.floor(cur / 8192) * CELL + 8, y: (cur % 8192) * CELL + 8 });
+      cur = from.get(cur);
+    }
+    cells.reverse();
+    if (cells.length) cells[cells.length - 1] = { x: tx, y: ty };
+    /* 곧게 갈 수 있는 점은 건너뛰기 */
+    var out = [],
+      ax = sx,
+      ay = sy,
+      i = 0;
+    while (i < cells.length) {
+      var j = cells.length - 1;
+      while (j > i && !clearLine(ax, ay, cells[j].x, cells[j].y, PR)) j--;
+      out.push(cells[j]);
+      ax = cells[j].x;
+      ay = cells[j].y;
+      i = j + 1;
+    }
+    return out;
+  }
+
+  var nav = { gx: null, gy: null, path: null, lx: 0, ly: 0, lt: 0, pt: 0, fails: 0 };
+  function stopMove() {
+    P.tx = null;
+    nav.path = null;
+    nav.gx = null;
+    nav.lt = performance.now();
+    nav.lx = P.x;
+    nav.ly = P.y;
+  }
+  /* (x,y)까지 걸어가기. 도착하면 true.
+     곧게 갈 수 있으면 바로 가고, 막혀 있을 때만 길찾기 (0.6초에 한 번까지) */
+  function goTo(x, y, tol) {
+    tol = tol || 18;
+    if (Math.hypot(P.x - x, P.y - y) <= tol) {
+      stopMove();
+      return true;
+    }
+    var now = performance.now();
+    if (Math.hypot(P.x - x, P.y - y) < 500 && clearLine(P.x, P.y, x, y, PR)) {
+      nav.path = null;
+      nav.noPath = false;
+      P.tx = x;
+      P.ty = y;
+    } else {
+      if (!nav.path || ((Math.hypot(nav.gx - x, nav.gy - y) > 48 || !nav.path.length) && now - nav.pt > 600)) {
+        nav.gx = x;
+        nav.gy = y;
+        nav.pt = now;
+        nav.path = findPath(P.x, P.y, x, y);
+        nav.noPath = !nav.path;
+        if (!nav.path || !nav.path.length) nav.path = [{ x: x, y: y }];
+      }
+      /* 보이는 가장 먼 길목으로 (지그재그 줄이기) */
+      while (nav.path.length > 1 && clearLine(P.x, P.y, nav.path[1].x, nav.path[1].y, PR)) nav.path.shift();
+      while (nav.path.length > 1 && Math.hypot(P.x - nav.path[0].x, P.y - nav.path[0].y) < 10) nav.path.shift();
+      var w = nav.path[0];
+      P.tx = w.x;
+      P.ty = w.y;
+    }
+    /* 막혔으면 길 다시 찾기 */
+    if (now - nav.lt > 1200) {
+      if (Math.hypot(P.x - nav.lx, P.y - nav.ly) < 8) {
+        nav.fails++;
+        nav.path = null;
+        nav.pt = 0;
+        if (nav.fails > 2) {
+          nav.fails = 0;
+          var a = Math.random() * 6.283;
+          P.tx = P.x + Math.cos(a) * 80;
+          P.ty = P.y + Math.sin(a) * 80;
+        }
+      } else nav.fails = 0;
+      nav.lt = now;
+      nav.lx = P.x;
+      nav.ly = P.y;
+    }
+    return false;
+  }
+
+  /* ===== 화면 버튼 누르기 ===== */
+  function $id(i) {
+    return document.getElementById(i);
+  }
+  function shown(i) {
+    var e = $id(i);
+    return !!e && e.style.display === "block";
+  }
+  function press(el) {
+    if (typeof el === "string") el = $id(el);
+    if (el && !el.disabled) {
+      el.click();
+      return true;
+    }
+    return false;
+  }
+  var waitUntil = 0;
+  function wait(ms) {
+    waitUntil = performance.now() + ms;
+  }
+
+  /* ===== 능력치: 쓸 스킬 마나(Q · E · R)를 맞추고, 나머지 체력, 여유 있으면 이동속도 조금 ===== */
+  function manaNeed() {
+    if (!P.job) return 0;
+    var c = skCost();
+    return P.j3 ? 4 * c : P.j2 ? 2.5 * c : 2 * c; /* Q 1 + E 1.5 + R 1.5 */
+  }
+  function allocStats() {
+    var a = statAvail();
+    if (a <= 0) return;
+    if (P.job) {
+      var needMp = Math.max(0, Math.ceil((manaNeed() - 60) / 8));
+      if (P.st.mp < needMp) {
+        statAdd("mp", Math.min(a, needMp - P.st.mp));
+        return;
+      }
+    }
+    if (P.lv >= 100 && P.st.spd < Math.min(100, Math.floor(P.lv / 10)) && P.st.hp >= 60) {
+      statAdd("spd", 1);
+      return;
+    }
+    statAdd("hp", a);
+  }
+
+  /* 마나 포인트가 많이 모자라면(새 스킬을 배워서) 능력치 초기화 후 다시 찍기 (비용 레벨 × 30G) */
+  var resetT = -1e9;
+  function statFix() {
+    if (!P.job || performance.now() - resetT < 10 * 60000 || !(P.safe || inPlaza())) return false;
+    var needMp = Math.max(0, Math.ceil((manaNeed() - 60) / 8));
+    if (P.st.mp >= needMp * 0.85 || statAvail() > 0) return false;
+    var rc = typeof resetCost === "function" ? resetCost() : P.lv * 30;
+    if (P.gold < rc + goldKeep()) return false;
+    if (!shown("stat")) {
+      press("statbtn");
+      return true;
+    }
+    askMine = performance.now();
+    if (!press("streset")) {
+      resetT = performance.now();
+      $id("stat").style.display = "none";
+      return false;
+    }
+    resetT = performance.now();
+    setTimeout(function () {
+      var e = $id("stat");
+      if (e) e.style.display = "none";
+    }, 1500);
+    log("능력치 다시 찍기 (마나 맞추기)");
+    return true;
+  }
+
+  /* ===== 장비: 무기 > 반지 > 방어구 세트 > 목걸이. 신화(6등급) 장비도 강화 수치(게임 enhStat)로 그대로 비교 ===== */
+  var lastEq = 0;
+  function equipBest() {
+    var now = performance.now();
+    if (now - lastEq < 3000) return;
+    lastEq = now;
+    var id, it;
+    var bw = null,
+      bv = atkB();
+    for (id in P.inv) {
+      it = ITEMS[id];
+      if (!it || it.t !== "w" || !canUse(it)) continue;
+      if (P.job && it.cls && it.cls !== P.job && (typeof wJob !== "function" || it.cls !== wJob(P.job))) continue;
+      var v = enhStat(id, "b", bestCopy(id).l);
+      if (v > bv) {
+        bv = v;
+        bw = id;
+      }
+    }
+    if (bw) {
+      equip(bw, bestCopy(bw).k);
+      log("더 센 무기 장착: " + ITEMS[bw].n + (ITEMS[bw].r >= 6 ? " (신화)" : ""));
+    }
+    function best(slot, f, f2) {
+      var cur = P.eq[slot],
+        sc = function (id2, l) {
+          return enhStat(id2, f, l) + (f2 ? 0.25 * enhStat(id2, f2, l) : 0);
+        },
+        cv = cur ? sc(cur) : -1,
+        b = null;
+      for (var id2 in P.inv) {
+        var t = ITEMS[id2];
+        if (!t || t.slot !== slot || (t.t !== "a" && t.t !== "x")) continue;
+        var v2 = sc(id2, bestCopy(id2).l);
+        if (v2 > cv) {
+          cv = v2;
+          b = id2;
+        }
+      }
+      if (b) {
+        equip(b, bestCopy(b).k);
+        log("장착: " + ITEMS[b].n);
+      }
+    }
+    best("ring", "ak");
+    best("neck", "mr", "hl");
+    armorSets();
+  }
+  /* 가방의 같은 아이템 중 가장 많이 강화된 것 (칸 번호 k, 강화 l) */
+  function bestCopy(id) {
+    var a = P.enb[id] || [],
+      n = P.inv[id] | 0,
+      bl = 0,
+      bk = n - 1;
+    for (var k = 0; k < Math.min(a.length, n); k++)
+      if ((a[k] | 0) > bl) {
+        bl = a[k] | 0;
+        bk = k;
+      }
+    return { k: bk, l: bl };
+  }
+  /* 방어구 세트 점수: 공격(세트 공격력·공속·치명타) × √(버티는 힘: 체력·받는 피해 감소·방어력) */
+  function armorScore(sel, lava) {
+    var df = 0,
+      cnt = {},
+      b = { hp: 0, sp: 0, dr: 0, ak: 0, cr: 0, as: 0, bi: 0, gd: 0 };
+    ["head", "body", "feet"].forEach(function (sl) {
+      var c = sel[sl];
+      if (!c) return;
+      df += enhStat(c.id, "df", c.l);
+      var st = ITEMS[c.id].set;
+      if (st) cnt[st] = (cnt[st] || 0) + 1;
+    });
+    for (var st in cnt) {
+      var S = (typeof SETS !== "undefined") && SETS[st];
+      if (!S) continue;
+      [[2, S.b2], [3, S.b3]].forEach(function (q) {
+        if (cnt[st] >= q[0] && q[1]) for (var k in q[1]) b[k] = (b[k] || 0) + q[1][k];
+      });
+    }
+    var M = (typeof SET_MUL !== "undefined") ? SET_MUL : 1,
+      hp = 50 + 15 * P.st.hp + b.hp * M,
+      dr = Math.min(0.9, b.dr * M),
+      ehp = ((hp / (1 - dr)) * (100 + df * 2)) / 100,
+      /* 치명타는 5배라 세트 치명타가 큼 (서서 쏘면 50%라 그때는 덜 중요) */
+      off = (1 + accSum("ak") + b.ak * M) * (1 + b.as * M) * (1 + 1.5 * b.cr * M);
+    return off * Math.sqrt(ehp) * (1 + 0.3 * b.sp * M) * (1 + 0.2 * b.gd * M) * (lava && b.bi ? 1.3 : 1);
+  }
+  function armorSets() {
+    var SL = ["head", "body", "feet"],
+      C = {};
+    SL.forEach(function (sl) {
+      var l = [];
+      var cur = P.eq[sl];
+      if (cur) l.push({ id: cur, l: P.enh[cur] | 0, cur: true });
+      for (var id in P.inv) {
+        var it = ITEMS[id];
+        if (!it || it.t !== "a" || it.slot !== sl) continue;
+        var bc = bestCopy(id);
+        if (id === cur && bc.l <= (P.enh[cur] | 0)) continue;
+        l.push({ id: id, l: bc.l, k: bc.k });
+      }
+      l.sort(function (a, b) {
+        return enhStat(b.id, "df", b.l) - enhStat(a.id, "df", a.l);
+      });
+      /* 방어력 상위 + 세트 조각은 따로 챙김 */
+      var top = l.slice(0, 10);
+      l.slice(10).forEach(function (c) {
+        if (ITEMS[c.id].set && top.length < 16) top.push(c);
+      });
+      C[sl] = top;
+      if (!C[sl].length) C[sl] = [null];
+    });
+    var tz = targetZone(),
+      lava = ZL[tz] && ZL[tz].hub === "lava",
+      curSel = {};
+    SL.forEach(function (sl) {
+      curSel[sl] = C[sl].filter(function (c) {
+        return c && c.cur;
+      })[0];
+    });
+    var cs = armorScore(curSel, lava),
+      best = null,
+      bs = cs * 1.01;
+    C.head.forEach(function (h) {
+      C.body.forEach(function (bo) {
+        C.feet.forEach(function (f) {
+          var sel = { head: h, body: bo, feet: f },
+            sc = armorScore(sel, lava);
+          if (sc > bs) {
+            bs = sc;
+            best = sel;
+          }
+        });
+      });
+    });
+    if (!best) return;
+    SL.forEach(function (sl) {
+      var c = best[sl];
+      if (!c || c.cur) return;
+      equip(c.id, c.k);
+    });
+    log("방어구 조합 바꿈: " + SL.map(function (sl) { return best[sl] ? ITEMS[best[sl].id].n + (best[sl].l ? " +" + best[sl].l : "") : "-"; }).join(" · "));
+  }
+
+  /* ===== 물약 (체력 · 공격력 · 공격 속도 · 마나) ===== */
+  function potIds(k) {
+    return Object.keys(ITEMS)
+      .filter(function (id) {
+        return ITEMS[id].t === "p" && ITEMS[id].k === k;
+      })
+      .sort(function (a, b) {
+        return ITEMS[b].val - ITEMS[a].val;
+      });
+  }
+  var PKS = ["hp", "at", "sp", "mp", "mv"];
+  function fixPotSlots() {
+    PKS.forEach(function (k) {
+      if (!P.peq || (P.peq[k] && P.inv[P.peq[k]])) return;
+      var l = potIds(k);
+      for (var i = 0; i < l.length; i++)
+        if (P.inv[l[i]]) {
+          P.peq[k] = l[i];
+          return;
+        }
+    });
+  }
+  function potReady(k) {
+    return P.peq && P.peq[k] && P.inv[P.peq[k]] && performance.now() >= potCD[k];
+  }
+  function drink(k) {
+    var i = PKS.indexOf(k);
+    if (i >= 0 && potReady(k)) quickPotion(i);
+  }
+
+  /* ===== 강화 =====
+     목표: 신화 +10 · 무기·반지 +7 (재료가 있으면 계속) · 방어구·목걸이 +5. 그 장비 사냥터가 지금보다 많이 낮으면 +3.
+     +10은 보스 재료가 필요(있으면 함). 2차 스킬·궁극기 배울 골드는 남겨 둠. 주문서는 +7부터 씀 */
+  function itemTier(id) {
+    return smZoneIdx(id); /* 대장간 사냥터 번호 (SM_ZONE 순서 = 레벨 순서) */
+  }
+  function myTier() {
+    var z = ZL[targetZone()];
+    if (!z || !(typeof SM_ZONE !== "undefined")) return 0;
+    for (var i = 0; i < SM_ZONE.length; i++) if (SM_ZONE[i][0] === z.t) return i;
+    return 0;
+  }
+  function slotGoal(k, id) {
+    var it = ITEMS[id];
+    if (it.r >= 6) return 10;
+    var old = itemTier(id) < myTier() - 2;
+    if (k === "w" || k === "ring") return old ? 3 : 7;
+    return old ? 3 : 5;
+  }
+  function goldKeep() {
+    var g = 1500;
+    if (CFG.learn && P.job && !P.j2 && P.lv >= 85) g += J2C();
+    else if (CFG.learn && P.j2 && !P.j3 && P.lv >= 260) g += J3C();
+    return g;
+  }
+  function J2C() {
+    return (typeof J2_COST !== "undefined") ? J2_COST : 100000;
+  }
+  function J3C() {
+    return (typeof J3_COST !== "undefined") ? J3_COST : 500000;
+  }
+  var smithCD = 0,
+    lastTown = null;
+  var ENH_SLOTS = ["w", "ring", "body", "head", "feet", "neck"];
+  function enhPlan() {
+    if (!CFG.smith || performance.now() < smithCD) return null;
+    for (var i = 0; i < ENH_SLOTS.length; i++) {
+      var k = ENH_SLOTS[i],
+        id = k === "w" ? P.eqW : P.eq[k];
+      if (!id || !ITEMS[id]) continue;
+      var l = P.enh[id] | 0,
+        n = l + 1;
+      if (l >= slotGoal(k, id) || n > 10) continue;
+      var m = smMats(id, n),
+        ok = true;
+      for (var q in m) if ((P.inv[q] | 0) < m[q]) ok = false;
+      if (!ok) continue;
+      var cost = (100 + 50 * (n - 1)) * 10;
+      if (P.gold < cost + goldKeep()) {
+        if (k === "w") return null;
+        continue;
+      }
+      return { slot: k, id: id, n: n, cost: cost };
+    }
+    return null;
+  }
+  /* 물약 사기: 체력 물약은 늘, 공격력·공속 대형은 고블린 숲(Lv.61)부터, 마나 물약은 2차 스킬부터 */
+  function buyList() {
+    if (!CFG.buy) return [];
+    var L = [],
+      z = ZL[targetZone()] || { lv: 1 },
+      gold = P.gold - goldKeep();
+    function want(k, n) {
+      var cap = k === "hp" ? (P.lv < 41 ? 1 : P.lv < 121 ? 2 : 9) : 9; /* 초반엔 작은 체력 물약이면 충분 */
+      var l = potIds(k).filter(function (id) {
+        return ITEMS[id].pr && (+String(id).slice(-1) || 1) <= cap;
+      });
+      for (var i = 0; i < l.length; i++) {
+        var have = P.inv[l[i]] | 0;
+        if (have >= n) return;
+        if (ITEMS[l[i]].pr * 2 <= gold) {
+          L.push([l[i], n - have]);
+          gold -= ITEMS[l[i]].pr * (n - have);
+          return;
+        }
+      }
+    }
+    function cnt(k) {
+      return potIds(k).reduce(function (s, id) {
+        return s + (P.inv[id] | 0);
+      }, 0);
+    }
+    /* 버프 물약은 비싸서(대형 1,350G) 골드가 넉넉할 때만: 가진 골드가 그 물약 40개 값보다 많을 때 */
+    function afford(k) {
+      var l = potIds(k).filter(function (id) {
+        return ITEMS[id].pr;
+      });
+      return l.length && P.gold - goldKeep() > ITEMS[l[l.length - 1]].pr * 40;
+    }
+    /* 가게에 있을 때(shopping)는 목표 개수까지 채우고, 밖에서는 다 떨어졌을 때만 사러 감 */
+    if (shopping || cnt("hp") < 3) want("hp", 10);
+    if (z.lv >= 61) {
+      if ((shopping || !cnt("at")) && afford("at")) want("at", 10);
+      if ((shopping || !cnt("sp")) && afford("sp")) want("sp", 10);
+    }
+    if (P.j2 && (shopping || !cnt("mp")) && afford("mp")) want("mp", 10);
+    return L;
+  }
+  /* 상점 활: 지금 활보다 세고 골드가 되면 */
+  function shopBow() {
+    if (!CFG.buy) return null;
+    var cls = P.job || "war" /* 전직 전에는 상점이 검만 팔아요 */,
+      best = null,
+      bv = atkB();
+    for (var id in ITEMS) {
+      var it = ITEMS[id];
+      if (it.t !== "w" || !it.pr || it.cls !== cls || P.inv[id]) continue;
+      if (it.pr > P.gold - 500) continue;
+      var v = enhStat(id, "b", 0);
+      if (v > bv) {
+        bv = v;
+        best = id;
+      }
+    }
+    return best;
+  }
+  var townCD = 0,
+    shopping = false;
+  function townJob() {
+    if (P.lv >= 10 && !P.job) return "job";
+    if (CFG.learn && P.job && !P.j2 && P.lv >= ((typeof J2_LV !== "undefined") ? J2_LV : 100) && P.gold >= J2C()) return "j2";
+    if (CFG.learn && P.job && P.j2 && !P.j3 && P.lv >= ((typeof J3_LV !== "undefined") ? J3_LV : 300) && P.gold >= J3C()) return "j3";
+    if (performance.now() < townCD) return null;
+    if (shopBow()) return "bow";
+    if (enhPlan()) return "smith";
+    if (buyList().length) return "buy";
+    return null;
+  }
+
+  /* ===== 접속 보상 · 일일 퀘스트 보상 (어디서나 받을 수 있음. 7일째 접속 보상 = 신화 장비) ===== */
+  var dailyT = 0;
+  function daily() {
+    if (!CFG.daily || performance.now() - dailyT < 5000) return;
+    dailyT = performance.now();
+    try {
+      if (typeof attCan === "function" && attCan()) {
+        attClaim();
+        lastEq = 0;
+        log("접속 보상 받음");
+      }
+      if (typeof dqGet === "function" && typeof dqClaim === "function")
+        dqGet().q.forEach(function (q, i) {
+          if (!q.ok && q.c >= q.n) {
+            dqClaim(i);
+            log("일일 퀘스트 보상 받음");
+          }
+        });
+    } catch (e) {}
+  }
+
+  /* ===== 로그 / 창 ===== */
+  var ui, uiS, uiB, lastMsg = "";
+  function log(s) {
+    if (s === lastMsg) return;
+    lastMsg = s;
+    if (uiS) uiS.textContent = s;
+  }
+  function buildUI() {
+    ui = document.createElement("div");
+    ui.style.cssText =
+      "position:fixed;top:8px;left:50%;transform:translateX(-50%);z-index:99999;background:rgba(20,16,10,.82);color:#ffe9b0;font:12px/1.4 sans-serif;padding:6px 10px;border-radius:8px;border:1px solid #a07a3a;display:flex;gap:8px;align-items:center;pointer-events:auto;max-width:640px;flex-wrap:wrap;justify-content:center";
+    uiB = document.createElement("button");
+    uiB.style.cssText = "font:bold 12px sans-serif;border:0;border-radius:6px;padding:3px 8px;cursor:pointer";
+    uiB.onclick = function () {
+      toggle();
+      uiB.blur();
+    };
+    uiS = document.createElement("span");
+    var opt = document.createElement("span");
+    opt.innerHTML =
+      '<label style="cursor:pointer"><input type="checkbox" data-k="smith"> 강화</label> ' +
+      '<label style="cursor:pointer"><input type="checkbox" data-k="buy"> 물약 구매</label> ' +
+      '<label style="cursor:pointer"><input type="checkbox" data-k="learn"> 스킬 배우기</label> ' +
+      '<label style="cursor:pointer"><input type="checkbox" data-k="daily"> 보상 받기</label> ' +
+      '<label style="cursor:pointer"><input type="checkbox" data-k="boss"> 보스 자동</label> ' +
+      '<label style="cursor:pointer"><input type="checkbox" data-k="askill"> 보조 때 스킬</label>';
+    opt.querySelectorAll("input").forEach(function (c) {
+      c.checked = !!CFG[c.getAttribute("data-k")];
+      c.onchange = function () {
+        CFG[c.getAttribute("data-k")] = c.checked;
+        saveCfg();
+        c.blur();
+      };
+    });
+    var row = document.createElement("span");
+    row.style.cssText = "display:flex;gap:6px;align-items:center";
+    selM = document.createElement("select");
+    selM.innerHTML = '<option value="auto">전체 자동</option><option value="assist">공격 보조 (이동은 내가)</option>';
+    selT = document.createElement("select");
+    [selM, selT].forEach(function (e) {
+      e.style.cssText = "font:12px sans-serif;max-width:230px;border-radius:5px;padding:1px 2px";
+      /* 고르는 동안 게임 키(WASD 등)가 안 먹게 */
+      e.addEventListener("keydown", function (ev) {
+        ev.stopPropagation();
+      });
+    });
+    selM.onchange = function () {
+      CFG.mode = selM.value;
+      saveCfg();
+      stopMove();
+      atkHold = false;
+      aimAt = null;
+      endTarget(false);
+      selM.blur();
+      log(CFG.mode === "assist" ? "공격 보조 모드: 방향키로 움직이면 봇이 조준·공격해요" : "전체 자동 모드");
+    };
+    selT.onchange = function () {
+      CFG.target = selT.value;
+      saveCfg();
+      endTarget(false);
+      selT.blur();
+    };
+    row.appendChild(selM);
+    row.appendChild(selT);
+    ui.appendChild(uiB);
+    ui.appendChild(uiS);
+    ui.appendChild(row);
+    ui.appendChild(opt);
+    document.body.appendChild(ui);
+    fillSel();
+    paint();
+  }
+  function paint() {
+    uiB.textContent = CFG.on ? "🏹 자동 ON (F8)" : "자동 OFF (F8)";
+    uiB.style.background = CFG.on ? "#7fd67f" : "#bbb";
+  }
+  function toggle() {
+    CFG.on = !CFG.on;
+    saveCfg();
+    paint();
+    if (!CFG.on) {
+      stopMove();
+      atkHold = false;
+      log("꺼짐");
+    }
+  }
+
+  /* ===== 사냥 ===== */
+  var lastShootT = 0,
+    aimAt = null,
+    tgt = null,
+    tgtStart = 0,
+    tgtFirstShot = 0,
+    tgtZone = -1,
+    ban = new Map(),
+    resting = false;
+  function othersHit(m) {
+    if (!m.dmgBy) return false;
+    for (var id in m.dmgBy) {
+      if (id === MY_ID || !(m.dmgBy[id] > 0)) continue;
+      if (typeof inMyParty === "function" && inMyParty(id)) continue;
+      return true;
+    }
+    return false;
+  }
+  function zoneRect(i) {
+    return SZ[MT[ZL[i].t].z] || ZL[i].r;
+  }
+  function apart(m) {
+    return typeof aimOff === "function" && aimOff(m); /* 산: 절벽 위·아래(높이가 다름)는 서로 못 때림 */
+  }
+  function pickTarget(zi) {
+    var z = zoneRect(zi),
+      t = ZL[zi].t,
+      best = null,
+      bd = 1e9,
+      now = performance.now();
+    for (var i = 0; i < mobs.length; i++) {
+      var m = mobs[i];
+      if (m.type !== t || m.dead || m.hide || m.hp <= 0) continue;
+      if (m.x < z.x || m.x > z.x + z.w || m.y < z.y || m.y > z.y + z.h) continue;
+      if (inCampXY(m.x, m.y) || othersHit(m) || apart(m)) continue;
+      if (ban.has(m) && ban.get(m) > now) continue;
+      /* 가깝고, 주변에 다른 몬스터가 적은(무리 아닌) 것 */
+      var d = Math.hypot(m.x - P.x, m.y - P.y),
+        crowd = 0;
+      for (var j = 0; j < mobs.length; j++) {
+        var o = mobs[j];
+        if (o !== m && !o.dead && !o.hide && Math.abs(o.x - m.x) < 160 && Math.abs(o.y - m.y) < 160) crowd++;
+      }
+      var sc = d + crowd * 180;
+      if (sc < bd) {
+        bd = sc;
+        best = m;
+      }
+    }
+    return best;
+  }
+  function myLoot() {
+    if (typeof loot === "undefined") return null;
+    var b = null,
+      bd = 500;
+    for (var i = 0; i < loot.length; i++) {
+      var l = loot[i];
+      if ((typeof lootMine === "function" ? !lootMine(l) : l.own && l.own !== MY_ID) || l.t < 0.8 + (l.d || 0)) continue;
+      var d = Math.hypot(l.x - P.x, l.y - (P.y + 8));
+      if (d < bd && !inCampXY(l.x, l.y)) {
+        bd = d;
+        b = l;
+      }
+    }
+    return b;
+  }
+  var lastBoss = null;
+  var deadMarked = false,
+    lastZone = -1;
+  function slowMark(zi, n) {
+    if (zi < 1) return;
+    var a = killT[zi] || (killT[zi] = []);
+    while (n-- > 0) a.push(25);
+    while (a.length > 8) a.shift();
+  }
+  var noKill = { z: -1, t: 0, last: 0 },
+    lastXp = 0;
+  function endTarget(killed) {
+    if (killed && tgt) noKill.t = 0;
+    if (tgt && killed && tgtFirstShot) {
+      var a = killT[tgtZone] || (killT[tgtZone] = []);
+      a.push((performance.now() - tgtFirstShot) / 1000);
+      if (a.length > 8) a.shift();
+    }
+    tgt = null;
+    tgtFirstShot = 0;
+    aimAt = null;
+    atkHold = false;
+  }
+  /* 나를 쫓아오는 몬스터 수 (가까운 순) */
+  function chasers(r) {
+    var n = 0;
+    for (var i = 0; i < mobs.length; i++) {
+      var m = mobs[i];
+      if (m.dead || m.hide || (MT[m.type] && MT[m.type].boss) || apart(m)) continue;
+      if (m.ch && Math.hypot(m.x - P.x, m.y - P.y) < r) n++;
+    }
+    return n;
+  }
+  /* 몬스터 반대쪽으로 갈 수 있는 곳 (막히면 옆으로 돌려 봄) */
+  function inZoneRect(x, y, zi, mg) {
+    var z = zoneRect(zi);
+    return x > z.x + mg && x < z.x + z.w - mg && y > z.y + mg && y < z.y + z.h - mg;
+  }
+  /* 나한테 붙은(쫓아오는) 몬스터 중 가장 가까운 것: 이걸 먼저 잡는다 */
+  function attacker(zi) {
+    var b = null,
+      bd = 170;
+    for (var i = 0; i < mobs.length; i++) {
+      var m = mobs[i];
+      if (m.dead || m.hide || !m.ch || (MT[m.type] && MT[m.type].boss) || othersHit(m) || apart(m)) continue;
+      if (!inZoneRect(m.x, m.y, zi, 0)) continue;
+      var d = Math.hypot(m.x - P.x, m.y - P.y);
+      if (d < bd) {
+        bd = d;
+        b = m;
+      }
+    }
+    return b;
+  }
+  /* ===== 카이팅: 주변 위협을 한꺼번에 보고 가장 안전한 쪽으로 =====
+     나(150px/초)가 몬스터(60~90px/초)보다 빠르니, 가까운 놈들 모두에게서 멀고·막히지 않고·
+     사냥터 안쪽이며·날아오는 화살 길이 아닌 곳을 매번 다시 골라 쏘면서 움직인다.
+     방금 고른 방향을 조금 더 좋게 쳐서 양쪽에서 올 때 왔다 갔다 하지 않게 한다. */
+  var kiteDir = null,
+    kiteT = 0;
+  function threats(zi) {
+    var L = [];
+    for (var i = 0; i < mobs.length; i++) {
+      var q = mobs[i];
+      if (q.dead || q.hide || q.hp <= 0 || (MT[q.type] && MT[q.type].boss) || apart(q)) continue;
+      var qd = Math.hypot(q.x - P.x, q.y - P.y);
+      if (qd > 340) continue;
+      if (!q.ch && qd > 120) continue; /* 안 쫓아오는 놈은 아주 가까울 때만 */
+      L.push({ m: q, x: q.x, y: q.y, d: qd, sp: q.sp || (MT[q.type] && MT[q.type].sp) || 70, rg: q.type === "archer" });
+    }
+    return L;
+  }
+  function incomingShots() {
+    var L = [];
+    if (typeof shots === "undefined") return L;
+    for (var i = 0; i < shots.length; i++) {
+      var s = shots[i];
+      if (!s || s.t <= 0 || !(s.vx || s.vy)) continue;
+      var rx = P.x - s.x,
+        ry = P.y - s.y;
+      if (Math.hypot(rx, ry) > 360) continue;
+      if (rx * s.vx + ry * s.vy <= 0) continue; /* 나한테서 멀어지는 중 */
+      L.push(s);
+    }
+    return L;
+  }
+  /* 점 (x,y)가 앞으로 0.8초 안에 화살 길(반경 r)에 걸리는지 */
+  function shotDanger(sl, x, y) {
+    var dz = 0;
+    for (var i = 0; i < sl.length; i++) {
+      var s = sl[i],
+        v = Math.hypot(s.vx, s.vy) || 1,
+        ux = s.vx / v,
+        uy = s.vy / v,
+        rx = x - s.x,
+        ry = y - s.y,
+        along = rx * ux + ry * uy;
+      if (along < 0 || along > v * Math.min(0.9, s.t)) continue;
+      var off = Math.abs(rx * uy - ry * ux);
+      if (off < 26) dz += (26 - off) * 40;
+    }
+    return dz;
+  }
+  /* 용암 몬스터 특기: 바닥 경고(m.lk) 범위 안이면 아주 위험 */
+  function lavaDanger(x, y) {
+    if (typeof LVM === "undefined") return 0;
+    var dz = 0;
+    for (var i = 0; i < mobs.length; i++) {
+      var m = mobs[i];
+      if (!m.lk || m.dead || !LVM[m.type]) continue;
+      var S = LVM[m.type].s[m.lk - 1];
+      if (!S || Math.hypot(m.x - x, m.y - y) > 500) continue;
+      var M = 28,
+        inside = false;
+      if (S.k === "dive" || S.k === "erupt") inside = Math.hypot(x - m.lx, y - m.ly) < S.R + M;
+      else if (S.k === "slam") inside = Math.hypot(x - m.x, y - m.y) < S.R + M;
+      else if (S.k === "dash" || S.k === "breath" || S.k === "shot") {
+        var L = S.L || 340,
+          w = (S.w || 2 * (S.hr || 14)) / 2 + M,
+          ux = Math.cos(m.la),
+          uy = Math.sin(m.la),
+          rx = x - m.x,
+          ry = y - m.y,
+          al = rx * ux + ry * uy;
+        inside = al > -20 && al < L + 20 && Math.abs(rx * uy - ry * ux) < w;
+      }
+      if (inside) dz += 4000;
+    }
+    return dz;
+  }
+  function dangerAt(T, sl, x, y, t) {
+    var dz = 0;
+    for (var i = 0; i < T.length; i++) {
+      var q = T[i],
+        /* t초 뒤 그 몬스터는 이 점 쪽으로 sp*t 만큼 다가와 있다고 봄 */
+        dd = Math.hypot(x - q.x, y - q.y) - (q.rg ? 0 : q.sp * t),
+        R = q.rg ? 150 : 190;
+      if (q.rg && dd < 120) dz += (120 - dd) * 3; /* 궁수 몬스터는 너무 붙지만 않으면 됨 */
+      else if (!q.rg && dd < R) dz += (R - dd) * (R - dd) / 12;
+    }
+    return dz + shotDanger(sl, x, y) + lavaDanger(x, y);
+  }
+  function kitePoint(zi, tg) {
+    var T = threats(zi),
+      sl = incomingShots(),
+      spd = 150 * (typeof spdMul === "function" ? spdMul() : 1),
+      here = dangerAt(T, sl, P.x, P.y, 0.15),
+      best = null,
+      bs = -1e9,
+      z = zoneRect(zi),
+      steps = [70, 120, 170];
+    for (var a = 0; a < 16; a++) {
+      var ang = (a / 16) * 6.2832,
+        cx = Math.cos(ang),
+        cy = Math.sin(ang);
+      for (var k = 0; k < steps.length; k++) {
+        var st = steps[k],
+          x = P.x + cx * st,
+          y = P.y + cy * st;
+        if (!inZoneRect(x, y, zi, 26) || inCampXY(x, y)) continue;
+        if (!clearLine(P.x, P.y, x, y, PR)) continue;
+        var t = st / spd,
+          sc = -dangerAt(T, sl, x, y, t);
+        /* 막다른 곳(사냥터 모서리)은 몰리기 쉬움 */
+        var edge = Math.min(x - z.x, z.x + z.w - x, y - z.y, z.y + z.h - y);
+        if (edge < 110) sc -= (110 - edge) * 1.5;
+        /* 과녁을 계속 쏠 수 있는 거리 (90~260) */
+        if (tg) {
+          var td = Math.hypot(tg.x - x, tg.y - y);
+          if (td > 260) sc -= (td - 260) * 2;
+          else if (td < 90 && tg.type !== "archer") sc -= (90 - td);
+          /* 나무·벽 뒤로 숨으면 못 쏨 */
+          if (!clearLine(x, y - 4, tg.x, tg.y, 1)) sc -= 120;
+        }
+        /* 방금 가던 방향 유지 (왔다 갔다 방지) */
+        if (kiteDir) sc += 40 * (cx * kiteDir.x + cy * kiteDir.y);
+        sc -= st * 0.05;
+        if (sc > bs) {
+          bs = sc;
+          best = { x: x, y: y, dx: cx, dy: cy };
+        }
+      }
+    }
+    return { p: best, gain: bs + here, here: here };
+  }
+  /* 위협이 가까운지: 근접 몬스터가 150 안, 궁수 몬스터 110 안, 또는 화살이 날아오는 중 */
+  var kiting = false;
+  /* 최근 2초 동안 잃은 체력 비율 */
+  var hpLog = [];
+  function hpLoss() {
+    var now = performance.now();
+    hpLog.push([now, P.hp]);
+    while (hpLog.length && now - hpLog[0][0] > 2000) hpLog.shift();
+    var mx = 0;
+    for (var i = 0; i < hpLog.length; i++) mx = Math.max(mx, hpLog[i][1]);
+    return (mx - P.hp) / (P.max || 1);
+  }
+  /* 서서 쏘면 치명타 50%(피해 5배)라 피하면서 쏘는 것보다 훨씬 셈.
+     그래서 체력이 넉넉하고 붙은 놈이 2마리 이하이며 체력이 빨리 안 빠지면 제자리에서 쏜다.
+     용암 특기 범위·날아오는 화살은 늘 피함 */
+  function needKite(zi) {
+    var T = threats(zi),
+      loss = hpLoss(),
+      /* 한 번 피하기 시작하면 조금 더 멀어질 때까지 계속 (피하기↔다가가기 반복 방지) */
+      R = kiting ? 175 : 125,
+      close = 0;
+    if (lavaDanger(P.x, P.y) > 0) return (kiting = true);
+    var sl = incomingShots();
+    if (sl.length > 0 && shotDanger(sl, P.x, P.y) > 0) return (kiting = true);
+    for (var i = 0; i < T.length; i++) if (T[i].d < (T[i].rg ? 110 : R)) close++;
+    var tank = P.hp > P.max * (kiting ? 0.75 : 0.6) && close <= 2 && loss < 0.12;
+    kiting = close > 0 && !tank;
+    return kiting;
+  }
+  /* ===== 스킬: Q 화살 난사 · E 거대 화살(꿰뚫음) · R 폭풍 화살(사방 32발 × 3번) =====
+     스킬은 서서 쏘기 치명타가 안 붙으니 기본 공격 사이사이에. 마나가 모자라면 마나 물약 */
+  function inCone(dx, dy, d, rr, cos) {
+    var n = 0;
+    for (var j = 0; j < mobs.length; j++) {
+      var r = mobs[j];
+      if (r.dead || r.hide || othersHit(r) || apart(r) || (MT[r.type] && MT[r.type].boss)) continue;
+      var rx = r.x - P.x,
+        ry = r.y - P.y,
+        rd = Math.hypot(rx, ry) || 1;
+      if (rd < rr && (rx * dx + ry * dy) / (rd * d) > cos) n++;
+    }
+    return n;
+  }
+  function ringCount(r0, r1) {
+    var n = 0;
+    for (var j = 0; j < mobs.length; j++) {
+      var r = mobs[j];
+      if (r.dead || r.hide || othersHit(r) || apart(r) || (MT[r.type] && MT[r.type].boss)) continue;
+      var rd = Math.hypot(r.x - P.x, r.y - P.y);
+      if (rd > r0 && rd < r1) n++;
+    }
+    return n;
+  }
+  /* 네크로맨서 스킬: Q 스켈레톤 3마리(8초, 쿨 10) · E 강화(스켈레톤 있을 때) · R 거대 해골(18초, 쿨 25)
+     소환수는 내가 낫으로 때린 적만 공격 → 때린 뒤에 부르면 바로 달려감 */
+  function necMarked(m) {
+    return typeof necMarks !== "undefined" && necMarks.indexOf(m) >= 0;
+  }
+  function necSkills(m, d, isBoss) {
+    var c = skCost(),
+      c15 = Math.round(c * 1.5),
+      nS = typeof necS !== "undefined" ? necS.length : 0,
+      gi = typeof necG !== "undefined" && !!necG,
+      near = d < 260,
+      big = isBoss || (m.max > 0 && m.hp > m.max * 0.3) || ringCount(0, 300) >= 2;
+    if (P.mp < c15 && P.mm > 0) drink("mp");
+    if (!near) return;
+    if (P.j3 && !(P.sk3 > 0) && typeof skill3 === "function" && P.mp >= c15 && big && (necMarked(m) || d < 120)) {
+      skill3();
+      return;
+    }
+    if (P.sk <= 0 && P.mp >= c && (nS === 0 || (nS && necS[0].t < 1.5)) && (necMarked(m) || d < 120 || isBoss)) {
+      skill();
+      return;
+    }
+    if (P.j2 && !(P.sk2 > 0) && typeof skill2 === "function" && P.mp >= c15 && (nS >= 2 || gi) && big && necMarked(m)) skill2();
+  }
+  function useSkills(zi, m, d, dx, dy, isBoss) {
+    if (P.job === "nec" && !P.safe && !(P.stun > 0)) return necSkills(m, d, isBoss);
+    if (P.job !== "arc" || P.safe || P.stun > 0) return;
+    var big = isBoss || (m.max > 0 && m.hp > m.max * 0.35); /* 거의 다 잡은 놈에게는 아끼기 */
+    var c = skCost(),
+      c15 = Math.round(c * 1.5),
+      res = (P.j3 && !(P.sk3 >= 3) ? c15 : 0) + (P.j2 && !(P.sk2 >= 3) ? c15 : 0); /* 곧 쓸 E·R 마나는 남김 */
+    if (P.mp < Math.max(c, res) && P.mm > 0) drink("mp");
+    function face() {
+      P.face = { x: dx / d, y: dy / d };
+    }
+    /* R 폭풍 화살: 화살이 몸에서 80 떨어진 곳부터 나가므로 80~400 안에 2마리 이상이거나 큰 놈 */
+    if (P.j3 && !(P.sk3 > 0) && typeof skill3 === "function" && P.mp >= Math.round(skCost() * 1.5)) {
+      var ring = ringCount(85, 400);
+      if (ring >= 3 || (ring >= 1 && big && d > 85)) {
+        face();
+        skill3();
+        return;
+      }
+    }
+    /* E 거대 화살: 꿰뚫고 멀리(약 450) 가니 과녁 쪽 일직선에 */
+    if (P.j2 && !(P.sk2 > 0) && typeof skill2 === "function" && P.mp >= Math.round(skCost() * 1.5) && d < 430 && (big || inCone(dx, dy, d, 440, 0.97) >= 2)) {
+      face();
+      skill2();
+      return;
+    }
+    /* Q 화살 난사: 가까울수록 7발이 많이 맞음, 앞쪽 무리 */
+    if (P.sk <= 0 && P.mp >= c + res && (d < 170 || (isBoss && d < 300) || inCone(dx, dy, d, 380, 0.9) >= 3) && (big || inCone(dx, dy, d, 380, 0.9) >= 2)) {
+      face();
+      skill();
+    }
+  }
+  function hunt(zi) {
+    var now = performance.now();
+    if (tgt && (tgt.dead || tgt.hp <= 0 || mobs.indexOf(tgt) < 0)) endTarget(true);
+    if (tgt && othersHit(tgt) && !tgtFirstShot) endTarget(false);
+    if (tgt && tgtFirstShot && now - tgtFirstShot > 25000) {
+      /* 25초 넘게 못 잡음 = 아직 이른 사냥터 (가이드: 한 마리에 10초 넘으면 이르다) */
+      slowMark(zi, 1);
+      ban.set(tgt, now + 30000);
+      tgtFirstShot = 0;
+      endTarget(false);
+    }
+    if (tgt && now - tgtStart > 40000) {
+      ban.set(tgt, now + 20000);
+      endTarget(false);
+    }
+    var atk = attacker(zi);
+    /* 지금 과녁도 나를 쫓는 중이면 바꾸지 않음 (피해가 여러 마리로 나뉘지 않게). 훨씬 가까이 붙은 놈이 있을 때만 */
+    if (
+      atk &&
+      tgt &&
+      !tgt.dead &&
+      tgt.ch &&
+      Math.hypot(atk.x - P.x, atk.y - P.y) > 0.5 * Math.hypot(tgt.x - P.x, tgt.y - P.y)
+    )
+      atk = null;
+    if (atk && atk !== tgt) {
+      endTarget(false);
+      tgt = atk;
+      tgtStart = now;
+      tgtZone = zi;
+    }
+    if (!tgt) {
+      var l = myLoot();
+      if (l && chasers(250) === 0 && Math.hypot(l.x - P.x, l.y - P.y) < 350) {
+        aimAt = null;
+        atkHold = false;
+        log("아이템 줍는 중");
+        goTo(l.x, l.y - 8, 6);
+        return;
+      }
+      tgt = pickTarget(zi);
+      tgtStart = now;
+      tgtZone = zi;
+      if (!tgt) {
+        aimAt = null;
+        atkHold = false;
+        log(ZL[zi].n + " 다시 생기길 기다리는 중");
+        var O = zoneRect(zi);
+        goTo(O.x + O.w * 0.55, O.y + O.h * 0.5, 80);
+        return;
+      }
+    }
+    var m = tgt,
+      dx = m.x - P.x,
+      dy = m.y - P.y,
+      d = Math.hypot(dx, dy) || 1,
+      los = clearLine(P.x, P.y - 4, m.x, m.y, 1),
+      aj = typeof atkJob === "function" ? atkJob() : P.job,
+      ranged = aj === "arc" || aj === "mag"; /* 전직 전에도 활을 들면 쏨 */
+    if (!ranged) {
+      /* 근접 (전직 전 · 네크로맨서 낫) */
+      var reach = P.job === "nec" ? 58 + Math.min(30, (typeof mobBR === "function" ? mobBR(m) : 16) - 16) : 60;
+      aimAt = d < 120 ? m : null;
+      atkHold = d < reach;
+      var pets = P.job === "nec" && ((typeof necS !== "undefined" && necS.length && necS[0].t > 1) || (typeof necG !== "undefined" && necG));
+      if (pets && necMarked(m) && !P.safe && inZoneRect(P.x, P.y, zi, 0) && (needKite(zi) || P.hp < P.max * 0.5)) {
+        /* 표시한 적은 소환수가 잡음 → 나는 맞지 않게 피하기 (낫 피해는 0.3배라 작음) */
+        if (P.hp < P.max * 0.5) drink("hp");
+        var kp = kitePoint(zi, m);
+        log(ZL[zi].n + " 소환수가 싸우는 중 · 피하는 중 · Lv." + P.lv);
+        atkHold = false;
+        if (kp.p) {
+          kiteDir = { x: kp.p.dx, y: kp.p.dy };
+          kiteT = now;
+          nav.path = null;
+          P.tx = kp.p.x;
+          P.ty = kp.p.y;
+        } else stopMove();
+        useSkills(zi, m, d, dx, dy);
+        return;
+      }
+      if (pets && necMarked(m) && d < 220 && !needKite(zi)) {
+        /* 표시 끝, 쫓아오지 않음: 제자리에서 기다리며 소환수가 잡게 */
+        log(ZL[zi].n + " 소환수가 싸우는 중 · Lv." + P.lv);
+        atkHold = d < reach;
+        if (d > 160) goTo(m.x, m.y, 120);
+        else stopMove();
+        useSkills(zi, m, d, dx, dy);
+        return;
+      }
+      log(ZL[zi].n + " 사냥 중 · Lv." + P.lv);
+      if (d > reach - 18 || P.safe || !inZoneRect(P.x, P.y, zi, 6)) goTo(m.x, m.y, 20);
+      else stopMove();
+      if (atkHold && !tgtFirstShot) tgtFirstShot = now;
+      if (P.job === "nec") {
+        useSkills(zi, m, d, dx, dy);
+        if (ZL[zi].lv >= 61 && d < 200) {
+          if (!P.buf.at) drink("at");
+          if (!P.buf.sp) drink("sp");
+        }
+      }
+      return;
+    }
+    /* 궁수: 사거리 안이면 쏘면서 움직이기 (무빙샷) */
+    var inside = inZoneRect(P.x, P.y, zi, 6),
+      canShoot = los && d < 300 && !P.safe && inside;
+    aimAt = canShoot ? m : null;
+    atkHold = canShoot;
+    if (canShoot && !tgtFirstShot) tgtFirstShot = now;
+    var kite = !P.safe && inZoneRect(P.x, P.y, zi, 0) && needKite(zi);
+    if (canShoot) lastShootT = now;
+    if (!canShoot && now - Math.max(tgtStart, lastShootT) > 8000) {
+      /* 8초 동안 쏠 자리를 못 잡음 (울타리 너머 등) → 다른 몬스터 */
+      ban.set(m, now + 30000);
+      endTarget(false);
+      return;
+    }
+    if (kite) {
+      /* 위협이 가까우면 쏘는 것보다 피하는 게 먼저 (쏘는 건 움직이면서 계속) */
+      var kp = kitePoint(zi, m);
+      log(ZL[zi].n + " 카이팅 · Lv." + P.lv);
+      if (kp.p) {
+        kiteDir = { x: kp.p.dx, y: kp.p.dy };
+        kiteT = now;
+        nav.path = null;
+        P.tx = kp.p.x;
+        P.ty = kp.p.y;
+      } else stopMove();
+    } else if (!inside && !P.safe) {
+      /* 사냥터 가장자리 밖: 안쪽으로 (밖에서는 공격이 막힘) */
+      var zr = zoneRect(zi),
+        ix = Math.max(zr.x + 40, Math.min(zr.x + zr.w - 40, P.x)),
+        iy = Math.max(zr.y + 40, Math.min(zr.y + zr.h - 40, P.y));
+      log("사냥터 안쪽으로 들어가는 중");
+      goTo(ix, iy, 10);
+    } else if (!canShoot) {
+      log(ZL[zi].n + "에게 다가가는 중");
+      /* 가까운데 나무·벽에 가려 못 쏘면 더 붙어서 각을 만든다 */
+      goTo(m.x, m.y, d < 300 && !los ? 16 : 60);
+      if (nav.noPath) {
+        /* 길이 없는 곳의 몬스터 */
+        ban.set(m, now + 30000);
+        endTarget(false);
+      }
+    } else if (d > 250) {
+      kiteDir = null;
+      log(ZL[zi].n + " 사냥 중 · Lv." + P.lv);
+      goTo(m.x, m.y, 200);
+    } else {
+      log(ZL[zi].n + " 사냥 중 · Lv." + P.lv);
+      stopMove();
+    }
+    if (canShoot) useSkills(zi, m, d, dx, dy);
+    /* 공격력·공속 물약 (고블린 숲 Lv.61부터 상시) */
+    if (ZL[zi].lv >= 61 && canShoot) {
+      if (!P.buf.at) drink("at");
+      if (!P.buf.sp) drink("sp");
+    }
+  }
+
+  /* ===== 다른 곳으로 이동 =====
+     돌아가기: 가장 가까운 "귀환" 포탈을 차례로 (사냥터 → 입구 방/제단 → 차원의 유적 → 광장)
+     가기: 광장 여행 안내인 → (용암 제단 · 산/바다/섬 입구 방이면) 그 사냥터 이름의 차원문 */
+  function homePortal() {
+    var b = null,
+      bd = 3000,
+      cz = curZone(),
+      hb = curHub(),
+      area = cz >= 0 ? ZL[cz].r : hb ? HUBS[hb].r : null; /* 지금 있는 곳 안의 포탈만 (옆 사냥터 포탈은 벽 너머) */
+    PORTALS.forEach(function (p) {
+      if (area && !inRect(p.x, p.y, { x: area.x - 40, y: area.y - 40, w: area.w + 80, h: area.h + 80 })) return;
+      if (!p.to || p.off) return;
+      if (p.t !== "귀환" && p.t !== "나가기" && !/광장/.test(p.to[2] || "")) return;
+      if (/결투|대기실/.test((p.l || "") + (p.to[2] || ""))) return;
+      var d = Math.hypot(p.x - P.x, p.y - P.y);
+      if (d < bd) {
+        bd = d;
+        b = p;
+      }
+    });
+    return b;
+  }
+  /* 포탈 p로 걸어가서 들어가기 (그 포탈 앞에서만 누름) */
+  function usePortalP(p) {
+    if (!p) return;
+    if (nearPortal && (nearPortal === p || (nearPortal.to && p.to && nearPortal.to[2] === p.to[2] && Math.hypot(nearPortal.x - p.x, nearPortal.y - p.y) < 40))) {
+      stopMove();
+      press("ptbtn");
+      wait(700);
+      return;
+    }
+    goTo(p.x, p.y, 16);
+  }
+  var lostT = 0;
+  function goPlaza() {
+    atkHold = false;
+    aimAt = null;
+    var p = homePortal();
+    log("마을 광장으로 가는 중" + (p && p.to ? " (" + p.to[2] + ")" : ""));
+    if (!p) {
+      /* 길을 잃음: 30초 넘으면 마을 귀환 (게임에 있는 기능이 있으면) */
+      if (!lostT) lostT = performance.now();
+      return;
+    }
+    lostT = 0;
+    usePortalP(p);
+  }
+  function travelTo(zi) {
+    atkHold = false;
+    aimAt = null;
+    var z = ZL[zi];
+    if ((z.hub === "lava" && inLavaHub()) || (z.hub !== "plaza" && z.hub !== "lava" && curHub() === z.hub)) {
+      log(z.n + " 차원문으로 가는 중");
+      return usePortalP(gateOf(z));
+    }
+    if (!inPlaza()) return goPlaza();
+    log(ZDEST[z.zd].n + "(으)로 가는 중 (여행 안내인)");
+    if (!nearTravel) {
+      goTo(900, 2240, 30);
+      return;
+    }
+    stopMove();
+    if (!shown("travel")) {
+      press("trbtn");
+      wait(300);
+      return;
+    }
+    press(document.querySelector('#tbody .ent[data-i="' + z.zd + '"]'));
+    wait(800);
+  }
+
+  /* ===== 퀘스트 (반복 퀘스트를 항상: 사냥터 레벨에서 한 번 깨면 1레벨) ===== */
+  function questReady(zi) {
+    var k = QK(zi);
+    if (!k) return false;
+    var q = QD[k].list[qIdx(k)];
+    return q && qKills(k) >= q.n;
+  }
+  function doQuest(zi) {
+    var k = QK(zi),
+      npc = NPCS.filter(function (n) {
+        return n.k === k;
+      })[0];
+    atkHold = false;
+    aimAt = null;
+    log("퀘스트 완료하러 가는 중");
+    if (!npc) return;
+    if (!(nearNpc && qctx === k)) {
+      goTo(npc.x, npc.y + 30, 40);
+      return;
+    }
+    stopMove();
+    if (!shown("quest")) {
+      press("npcbtn");
+      wait(300);
+      return;
+    }
+    if (press("qdone")) log("퀘스트 완료!");
+    $id("quest").style.display = "none";
+    wait(400);
+  }
+
+  /* ===== 게임 확인 창(askYes): 봇이 연 것만 "예" ===== */
+  var askMine = 0;
+  function askOpen() {
+    var w = $id("ask");
+    return w && w.style.display === "flex";
+  }
+  function askYesNow() {
+    if (askOpen() && performance.now() - askMine < 4000) {
+      press("asky");
+      askMine = 0;
+      return true;
+    }
+    return false;
+  }
+
+  /* ===== 마을 일 (전직 · 2차 스킬 · 궁극기 · 강화 · 물약) ===== */
+  var smTries = 0,
+    smKey = "";
+  function atJob(what) {
+    if (!nearJob) {
+      goTo(JOBX, JOBY + 30, 40);
+      return false;
+    }
+    stopMove();
+    if (!shown("job")) {
+      press("jobbtn");
+      wait(300);
+      return false;
+    }
+    if (typeof renderJob === "function") renderJob();
+    return true;
+  }
+  function doTown(job) {
+    atkHold = false;
+    aimAt = null;
+    if (job === "job") {
+      log(JOBNM[PREF_JOB] + "(으)로 전직하러 가는 중");
+      if (!atJob()) return;
+      var b = document.querySelector('#jbody .jb[data-j="' + PREF_JOB + '"]');
+      if (b) {
+        askMine = performance.now();
+        b.click(); /* 확인 창이 뜨면 다음 차례에 "예" */
+        wait(300);
+        if (typeof askYes !== "function") {
+          $id("job").style.display = "none";
+        }
+        return;
+      }
+      if (P.job) log(JOBNM[P.job] + " 전직 완료!");
+      $id("job").style.display = "none";
+      wait(500);
+      return;
+    }
+    if (job === "j2" || job === "j3") {
+      var nm = JOBK() === "nec" ? (job === "j2" ? "2차 스킬(스켈레톤 강화)" : "궁극기(거대 해골)") : job === "j2" ? "2차 스킬(거대 화살)" : "궁극기(폭풍 화살)";
+      log(nm + " 배우러 가는 중");
+      if (!atJob()) return;
+      var lb = document.querySelector(job === "j2" ? "#jbody [data-j2]" : "#jbody [data-j3]");
+      if (lb && !lb.disabled) {
+        askMine = performance.now();
+        lb.click();
+        wait(300);
+        return;
+      }
+      if ((job === "j2" && P.j2) || (job === "j3" && P.j3)) log(nm + " 배움!");
+      $id("job").style.display = "none";
+      townCD = Math.max(townCD, performance.now() + 20000);
+      wait(500);
+      return;
+    }
+    if (job === "smith") {
+      var pl = enhPlan();
+      log("대장간에서 " + (pl ? ITEMS[pl.id].n + " 강화 (+" + pl.n + ")" : "강화"));
+      if (!nearSmith) return goTo(SMX, SMY + 30, 40);
+      stopMove();
+      if (smBusy) return;
+      if (pl) smSel = pl.slot;
+      /* 강화 축복 주문서: +7부터 (+9·+10은 +10% 먼저) */
+      if ((typeof SM_SCR !== "undefined") && pl) {
+        var s10 = P.inv.sm_scr10 | 0,
+          s5 = P.inv.sm_scr5 | 0;
+        SM_SCR = pl.n >= 9 && s10 ? 10 : pl.n >= 7 && s5 ? 5 : pl.n >= 7 && s10 ? 10 : 0;
+      }
+      var key = pl ? pl.id + "+" + pl.n : "";
+      if (key !== smKey) {
+        smKey = key;
+        smTries = 0;
+      }
+      if (!shown("smith")) {
+        press("smbtn");
+        wait(300);
+        return;
+      }
+      if (typeof renderSmith === "function") renderSmith();
+      if (!pl || smTries >= 12 || !press("smgo")) {
+        smTries = 0;
+        $id("smith").style.display = "none";
+        townCD = performance.now() + 5 * 60000;
+        return;
+      }
+      smTries++;
+      wait(1900);
+      return;
+    }
+    if (job === "bow") {
+      var bw = shopBow();
+      log("상점에서 무기 사는 중");
+      if (nearShop !== "w") return goTo(SHOPX, SHOPY + 30, 40);
+      stopMove();
+      if (!shown("shop")) {
+        press("shopbtn");
+        wait(300);
+        return;
+      }
+      if (!bw || !press(document.querySelector('#items button[data-id="' + bw + '"]'))) {
+        shop.style.display = "none";
+        townCD = performance.now() + 5 * 60000;
+        return;
+      }
+      lastEq = 0;
+      shop.style.display = "none";
+      wait(300);
+      return;
+    }
+    if (job === "buy") {
+      log("물약 사는 중");
+      if (nearShop !== "pot") return goTo(POTX, POTY + 30, 40);
+      stopMove();
+      if (!shown("shop")) {
+        press("shopbtn");
+        shopping = true;
+        wait(300);
+        return;
+      }
+      shopping = true;
+      var L = buyList();
+      if (!L.length || !press(document.querySelector('#items button[data-id="' + L[0][0] + '"]'))) {
+        shopping = false;
+        shop.style.display = "none";
+        townCD = performance.now() + 3 * 60000;
+        fixPotSlots();
+        return;
+      }
+      wait(150);
+    }
+  }
+
+  /* ===== 보스 =====
+     킹 슬라임(Lv.60) · 고블린 족장(120) · 해골 왕(180) · 룬 골렘(240) · 용암 드래곤(400) · 서리 거인왕(750) · 크라켄(1000) · 천상의 수호룡(1250)
+     - 자동: 살아 있고, 혼자 5분 안에 잡을 만큼 세고(내 DPS 어림), 한 방에 죽지 않을 체력이면 감. 보스에서 죽으면 30분 쉼
+     - 고르기(보스 지정): 위 조건과 상관없이 살아 있으면 감. 죽어 있으면 그동안 사냥하다가 다시 생기면 감
+     - 입장 재료(용암 드래곤 성화 열쇠 4종 · 산·바다 보스 재료 6종 · 수호룡 제단 재료 6종)가 있어야 감 (재료는 게임이 입장할 때 씀)
+     - 싸우기: 보스에게서 230~300 떨어져 서서 쏨(치명타). 게임의 보스 위험 구역 목록(BHZ: 바닥 경고·날아오는 것)과
+       보스 몸·공격 준비 동작을 보고 위험하면 가장 안전한 쪽으로 비킴. 드래곤 알·졸개가 있으면 먼저 */
+  var BOSSES = [];
+  function buildBosses() {
+    BOSSES = [];
+    Object.keys(MT).forEach(function (t) {
+      var T = MT[t];
+      if (!T.boss || t === "duelp") return;
+      var p = null;
+      for (var i = 0; i < PORTALS.length; i++) if (PORTALS[i].bt === t) p = PORTALS[i];
+      if (!p && t !== "ldr") return;
+      BOSSES.push({ t: t, n: (T.name || t).split(" · ")[0], lv: T.lv, p: p });
+    });
+    BOSSES.sort(function (a, b) {
+      return a.lv - b.lv;
+    });
+  }
+  function bossByT(t) {
+    for (var i = 0; i < BOSSES.length; i++) if (BOSSES[i].t === t) return BOSSES[i];
+    return null;
+  }
+  function bossMob(t, any) {
+    for (var i = 0; i < mobs.length; i++) {
+      var m = mobs[i];
+      if (m.type === t && !m.dead && (any || !m.hide) && m.hp > 0) return m;
+    }
+    return null;
+  }
+  function bossAlive(t) {
+    if (typeof netBossDead === "function" && netBossDead(t)) return null;
+    return bossMob(t, true);
+  }
+  function bossRoom(t) {
+    return SZ[MT[t].z];
+  }
+  function inBossRoom(t) {
+    if (t === "ldr") return typeof lzInRoom === "function" && lzInRoom(P.x, P.y);
+    var r = bossRoom(t);
+    return !!r && inRect(P.x, P.y, r);
+  }
+  function curBossRoom() {
+    for (var i = 0; i < BOSSES.length; i++) if (inBossRoom(BOSSES[i].t)) return BOSSES[i];
+    return null;
+  }
+  /* 입장 재료 */
+  function bossKeysOk(B) {
+    if (B.t === "ldr") return (typeof LZ !== "undefined" && LZ.gate && LZ.gate.open) || (typeof lzMissing === "function" && !lzMissing().length);
+    var p = B.p;
+    if (!p) return false;
+    if (p.off || (p.need && P.lv < p.need)) return false;
+    if (p.sdk) return (typeof SD_PASS !== "undefined" && SD_PASS) || (typeof sdMissing === "function" && !sdMissing().length);
+    if (p.dfk && typeof DFAZ !== "undefined") {
+      var A = DFAZ[p.dfk];
+      if (!A) return false;
+      if (A.pass) return true;
+      var nd = typeof DFB_NEED !== "undefined" ? DFB_NEED : 2;
+      return A.need.every(function (k) {
+        return (P.inv[k] | 0) >= nd;
+      });
+    }
+    return true;
+  }
+  /* 내 피해 어림 (초당): 기본 공격(서서 쏘기 치명타 반쯤) + 스킬 조금 */
+  function myDps() {
+    if (JOBK() === "nec" && P.job === "nec" && typeof baseDmg === "function") {
+      var b = baseDmg(),
+        e = P.j2 ? 1.25 : 1;
+      return b * 0.3 / 0.55 + (3 * b * 1.1 * e) / 0.8 * 0.75 + (P.j3 ? (b * 4.5 * e) / 1.4 * 0.7 : 0);
+    }
+    var shot = (8.5 + atkB() + (typeof lvAtk === "function" ? lvAtk() : 0)) * atkMul() * (CLS && CLS.arc ? CLS.arc.dm : 0.83);
+    var cd = CLS && CLS.arc ? CLS.arc.cd : 0.42;
+    return (shot * 2.2) / cd * (P.j3 ? 1.5 : P.j2 ? 1.3 : 1.15);
+  }
+  function bossHit(t) {
+    var T = MT[t],
+      k = typeof DEF_K_BOSS !== "undefined" ? DEF_K_BOSS : 6;
+    return (T.dmg * 1.4 * 100) / (100 + defTot() * k);
+  }
+  var bossBan = {}; /* 보스 → 다시 시도할 시각 (죽었을 때) */
+  var bossDeaths = {}; /* 보스 → 죽은 시각들 */
+  function bossTooHard(t) {
+    var a = (bossDeaths[t] || []).filter(function (x) {
+      return performance.now() - x < 15 * 60000;
+    });
+    bossDeaths[t] = a;
+    return a.length >= 3; /* 15분에 3번 죽으면 잠시 포기 */
+  }
+  function bossOk(B, forced) {
+    if (!P.job) return false;
+    if (!bossAlive(B.t) && !inBossRoom(B.t)) return false;
+    if (!inBossRoom(B.t) && !bossKeysOk(B)) return false;
+    if (forced) return !bossTooHard(B.t);
+    if (!CFG.boss) return false;
+    if (bossBan[B.t] && performance.now() < bossBan[B.t]) return false;
+    var m = bossMob(B.t),
+      hp = m ? m.hp : MT[B.t].hp;
+    if (B.t !== "ldr" && P.lv < B.lv - 30) return false;
+    return hp / myDps() < 300 && P.max > bossHit(B.t) * 3;
+  }
+  /* 지금 잡으러 갈 보스 */
+  function wantBoss() {
+    var sel = CFG.target || "auto";
+    if (sel.indexOf("b:") === 0) {
+      var B = bossByT(sel.slice(2));
+      return B && bossOk(B, true) ? B : null;
+    }
+    if (sel !== "auto") return null;
+    var here = curBossRoom();
+    if (here && bossAlive(here.t)) return here;
+    for (var i = BOSSES.length - 1; i >= 0; i--) if (bossOk(BOSSES[i], false)) return BOSSES[i];
+    return null;
+  }
+
+  /* --- 보스 위험 구역 --- */
+  function hzCircle(x, y, cx, cy, r) {
+    return typeof inEll === "function" ? inEll(x, y + 12, cx, cy, r, r * 0.6) : Math.hypot(x - cx, y - cy) < r;
+  }
+  function projDanger(x, y, px, py, vx, vy, life, R) {
+    var v = Math.hypot(vx, vy) || 1,
+      ux = vx / v,
+      uy = vy / v,
+      rx = x - px,
+      ry = y - py,
+      along = rx * ux + ry * uy;
+    if (Math.hypot(rx, ry) < R) return 1;
+    if (along < 0 || along > v * Math.min(1.2, life)) return 0;
+    return Math.abs(rx * uy - ry * ux) < R ? 1 : 0;
+  }
+  function bossHz(B, m, x, y) {
+    var dz = 0,
+      M = 30; /* 여유 */
+    if (typeof BHZ !== "undefined")
+      for (var nm in BHZ) {
+        if (BHZ[nm][0] !== B.t) continue;
+        var arr;
+        try {
+          arr = BHZ[nm][1]();
+        } catch (e) {
+          arr = null;
+        }
+        if (!arr || !arr.length) continue;
+        for (var i = 0; i < arr.length; i++) {
+          var h = arr[i];
+          if (!h || h.done) continue;
+          var hit = 0;
+          if (nm === "sdZ" && typeof sdHzIn === "function") {
+            if (h.t > -(h.A || 0.3)) hit = sdHzIn(h, x, y) || (h.k === "c" && hzCircle(x, y, h.x, h.y, h.r + M)) ? 1 : 0;
+          } else if (nm.indexOf("dfbZ_") === 0 && typeof dfbHzIn === "function" && typeof DFA !== "undefined") {
+            var A = null;
+            DFA.forEach(function (q) {
+              if ("dfbZ_" + q.k === nm) A = q;
+            });
+            if (A && h.t > -(h.A || 0.3)) hit = dfbHzIn(A, h, x, y) || ((h.k === "c" || h.k === "m") && hzCircle(x, y, h.x, h.y, h.r + M)) ? 1 : 0;
+          } else if (nm === "skB") hit = hzCircle(x, y, h.tx, h.ty, (h.R || 40) + M) ? 1 : 0;
+          else if (nm === "lkE") hit = hzCircle(x, y, h.x, h.y, (h.R || 46) + M) ? 1 : 0;
+          else if (nm === "quakes") hit = h.t > 0 && hzCircle(x, y, h.x, h.y, 46 + M) ? 1 : 0;
+          else if (nm === "lzB") hit = Math.hypot(x - h.x, y - h.y) < ((typeof LZ_CFG !== "undefined" && LZ_CFG.blastR) || 85) + M ? 1 : 0;
+          else if (nm === "lkS") hit = projDanger(x, y, h.x, h.y + 60, h.vx, h.vy, h.t, 34);
+          else if (nm === "gw") {
+            if (h.t < 0) continue;
+            var gx = h.ox + Math.cos(h.a) * h.d,
+              gy = h.oy + Math.sin(h.a) * h.d * 0.62;
+            hit = projDanger(x, y, gx, gy, Math.cos(h.a) * h.sp, Math.sin(h.a) * h.sp * 0.62, 0.8, 50);
+          } else if (nm === "gbAxes") {
+            var s = h.back ? -1 : 1;
+            hit = projDanger(x, y, h.x, h.y + 50, Math.cos(h.a) * h.sp * s, Math.sin(h.a) * h.sp * s, 0.8, 50);
+          } else if (nm === "gbWaves") hit = Math.hypot(x - m.x, y - m.y) < (typeof GB_RR !== "undefined" ? GB_RR : 250) + M ? 1 : 0;
+          if (hit) dz += 5000;
+        }
+      }
+    /* 보스 몸·준비 동작 */
+    var bd = Math.hypot(x - m.x, y - m.y),
+      br = (m.r || 30) + 70;
+    if (bd < br && !hzNoBody) dz += 4000;
+    var st = String(m.st || "idle");
+    if (!/^(idle|chase|rec|walk|move)$/.test(st) && bd < 200 + (m.r || 30)) dz += 1500;
+    /* 돌진: 보스가 빠르게 움직이는 쪽 앞 */
+    var sp = Math.hypot(m.vx || 0, m.vy || 0);
+    if (sp > 160) dz += 3000 * projDanger(x, y, m.x, m.y, m.vx, m.vy, 1.2, (m.r || 30) + 40);
+    /* 일반 화살·탄 */
+    if (typeof shots !== "undefined")
+      for (var j = 0; j < shots.length; j++) {
+        var q = shots[j];
+        if (q && q.t > 0 && (q.vx || q.vy)) dz += 2000 * projDanger(x, y, q.x, q.y, q.vx, q.vy, q.t, 30);
+      }
+    return dz;
+  }
+  function bossTarget(B, m) {
+    /* 드래곤 알(30초 안에 깨야 함) → 나를 쫓는 졸개 → 보스 */
+    var best = null,
+      bd = 1e9;
+    for (var i = 0; i < mobs.length; i++) {
+      var q = mobs[i];
+      if (q === m || q.dead || q.hide || q.hp <= 0 || !MT[q.type]) continue;
+      if (!inBossRoom(B.t) || Math.hypot(q.x - P.x, q.y - P.y) > 420) continue;
+      var egg = q.type === "ldegg",
+        minion = MT[q.type].nor || q.type === "skmin" || q.type === "gbmin" || q.type === "ldbaby";
+      if (!egg && !(minion && (q.ch || Math.hypot(q.x - P.x, q.y - P.y) < 200))) continue;
+      var sc = Math.hypot(q.x - P.x, q.y - P.y) - (egg ? 1000 : 0);
+      if (sc < bd) {
+        bd = sc;
+        best = q;
+      }
+    }
+    return best || m;
+  }
+  var bossRetreat = false,
+    hzNoBody = false;
+  function bossFight(B, m) {
+    var tg = bossTarget(B, m),
+      dx = tg.x - P.x,
+      dy = tg.y - P.y,
+      d = Math.hypot(dx, dy) || 1,
+      room = B.t === "ldr" ? null : bossRoom(B.t),
+      LO = 230,
+      HI = 295;
+    /* 물약: 보스전은 공격력·공속 늘, 체력 60% 아래 체력 물약 */
+    if (!P.buf.at) drink("at");
+    if (!P.buf.sp) drink("sp");
+    if (P.hp < P.max * 0.6) drink("hp");
+    if (P.hp < P.max * 0.3 && !potReady("hp")) bossRetreat = true;
+    if (P.hp > P.max * 0.7) bossRetreat = false;
+    if (bossRetreat) {
+      LO = 360;
+      HI = 600;
+    }
+    /* 네크로맨서: 표시(낫으로 한 대)가 없으면 붙어서 때리고, 있으면 물러나 소환수에게 맡김 */
+    var nec = P.job === "nec",
+      needMark = nec && !necMarked(tg) && !bossRetreat,
+      reachN = 60 + Math.min(40, (typeof mobBR === "function" ? mobBR(tg) : 16) - 16);
+    hzNoBody = needMark;
+    if (nec && !bossRetreat) {
+      if (needMark) {
+        LO = 0;
+        HI = 1e9;
+      } else {
+        LO = 170;
+        HI = 250;
+      }
+    }
+    function inside(x, y) {
+      if (B.t === "ldr") return typeof lzInRoom === "function" ? lzInRoom(x, y) : true;
+      return inRect(x, y, room, 30);
+    }
+    function score(x, y, t) {
+      var s = -bossHz(B, m, x, y),
+        bd = Math.hypot(x - m.x, y - m.y);
+      if (bd < LO) s -= (LO - bd) * 4;
+      else if (bd > HI) s -= (bd - HI) * 2;
+      if (needMark) {
+        var tdn = Math.hypot(tg.x - x, tg.y - y);
+        if (tdn > reachN - 15) s -= (tdn - reachN + 15) * 6;
+      } else if (tg !== m) {
+        var td = Math.hypot(tg.x - x, tg.y - y);
+        if (td > 290) s -= (td - 290) * 2;
+      }
+      if (!clearLine(x, y - 4, tg.x, tg.y, 1)) s -= 200;
+      return s;
+    }
+    var here = score(P.x, P.y) + (nec ? 20 : 60) /* 서 있으면 치명타 50% */,
+      best = null,
+      bs = here;
+    for (var a = 0; a < 16; a++) {
+      var ang = (a / 16) * 6.2832;
+      for (var k = 0; k < 3; k++) {
+        var st = [60, 120, 190][k],
+          x = P.x + Math.cos(ang) * st,
+          y = P.y + Math.sin(ang) * st;
+        if (!inside(x, y) || !clearLine(P.x, P.y, x, y, PR)) continue;
+        var sc = score(x, y) - st * 0.1;
+        if (kiteDir) sc += 25 * (Math.cos(ang) * kiteDir.x + Math.sin(ang) * kiteDir.y);
+        if (sc > bs) {
+          bs = sc;
+          best = { x: x, y: y, dx: Math.cos(ang), dy: Math.sin(ang) };
+        }
+      }
+    }
+    if (best) {
+      kiteDir = { x: best.dx, y: best.dy };
+      nav.path = null;
+      P.tx = best.x;
+      P.ty = best.y;
+    } else {
+      kiteDir = null;
+      stopMove();
+    }
+    var los = clearLine(P.x, P.y - 4, tg.x, tg.y, 1),
+      canShoot = los && d < 315 && !P.safe && !tg.hide;
+    if (nec) {
+      canShoot = !P.safe && !tg.hide && d < reachN;
+      aimAt = d < 200 && !tg.hide ? tg : null;
+      if (aimAt) P.face = { x: dx / d, y: dy / d };
+      atkHold = canShoot;
+      if (!tg.hide) useSkills(-1, tg, d, dx, dy, true);
+    } else {
+      aimAt = canShoot ? tg : null;
+      atkHold = canShoot;
+      if (canShoot) useSkills(-1, tg, d, dx, dy, true);
+    }
+    hzNoBody = false;
+    log("보스 " + B.n + (nec ? (needMark ? " · 표시하러 붙는 중" : " · 소환수 공격 중") : "") + " · 체력 " + Math.max(0, Math.round((m.hp / m.max) * 100)) + "%" + (tg !== m ? " (알·졸개 먼저)" : "") + (bossRetreat ? " · 물러나는 중" : ""));
+  }
+  /* 보스방으로 가기 */
+  var bossGo = { t: null, at: 0 };
+  function goBoss(B) {
+    atkHold = false;
+    aimAt = null;
+    var m = bossMob(B.t, true);
+    if (inBossRoom(B.t)) {
+      if (m) return bossFight(B, m);
+      /* 보스가 쓰러짐: 전리품 줍고 나가기 */
+      var l = myLoot();
+      if (l) {
+        log("보스 전리품 줍는 중");
+        return goTo(l.x, l.y - 8, 6);
+      }
+      return goPlaza();
+    }
+    if (B.t === "ldr") {
+      /* 용암 지대 성화 제단 → 성화 밝히기 → 북쪽 문 → 둥지 */
+      if (!inLavaHub()) {
+        var lz = null;
+        for (var i = 0; i < ZL.length; i++) if (ZL[i].hub === "lava") lz = lz === null ? i : lz;
+        if (lz === null) return;
+        if (curZone() >= 0 && ZL[curZone()].hub === "lava") return goPlaza(); /* 용암 사냥터 → 제단 */
+        if (!inPlaza()) return goPlaza();
+        return travelTo(lz);
+      }
+      var F = LZ.flame,
+        Q = LZ.dragonRoom;
+      if (!LZ.gate.open && !F.lit) {
+        log("용암 드래곤: 성화 밝히는 중");
+        if (Math.hypot(P.x - F.x, P.y - (F.footY - 20)) > F.interactR * 0.6) return goTo(F.x, F.footY + 10, 30);
+        stopMove();
+        press("lzbtn");
+        return wait(600);
+      }
+      log("용암 드래곤 둥지로 가는 중");
+      return goTo(Q.x, Q.y + Q.r * 0.55, 40);
+    }
+    var p = B.p,
+      zi = -1;
+    for (var j = 0; j < ZL.length; j++) if (inRect(p.x, p.y, ZL[j].r)) zi = j;
+    /* 보스 가는 길(포탈 도착점 ~ 보스방 사이) */
+    if (bossGo.t === B.t && performance.now() - bossGo.at < 90000 && curZone() < 0 && Math.hypot(P.x - p.to[0], P.y - p.to[1]) < 1600) {
+      var r = bossRoom(B.t);
+      log(B.n + " 방으로 들어가는 중");
+      return goTo(r.x + r.w / 2, r.y + r.h / 2, 60);
+    }
+    if (zi >= 0 && curZone() === zi) {
+      log(B.n + "에게 가는 중");
+      if (nearPortal && nearPortal.bt === B.t) {
+        bossGo = { t: B.t, at: performance.now() };
+      }
+      return usePortalP(p);
+    }
+    if (zi < 0) return;
+    return travelTo(zi);
+  }
+
+  /* ===== 공격 보조 모드: 움직이기는 플레이어, 봇은 조준 · 공격 · 스킬 · 물약만 =====
+     사거리(약 310) 안에서 가장 가까운(쏠 수 있는) 몬스터를 골라 그쪽을 보고 쏨. 지금 과녁은 훨씬 가까운 놈이 생길 때만 바꿈.
+     안전지대·다른 사람이 때리던 일반 몬스터·높이가 다른(산 절벽) 몬스터는 안 노림 */
+  var aTgt = null;
+  function assistPick() {
+    var best = null,
+      bd = 1e9;
+    for (var i = 0; i < mobs.length; i++) {
+      var m = mobs[i];
+      if (m.dead || m.hide || m.hp <= 0 || m.pvp || !MT[m.type] || apart(m)) continue;
+      if (inCampXY(m.x, m.y)) continue;
+      var boss = MT[m.type].boss;
+      if (!boss && othersHit(m)) continue;
+      var d = Math.hypot(m.x - P.x, m.y - P.y);
+      if (d > 310 || !clearLine(P.x, P.y - 4, m.x, m.y, 1)) continue;
+      var sc = d - (m.type === "ldegg" ? 400 : 0) - (m.ch ? 30 : 0); /* 알 · 나를 쫓는 놈 먼저 */
+      if (sc < bd) {
+        bd = sc;
+        best = m;
+      }
+    }
+    return best;
+  }
+  function assistTick() {
+    if (P.dead) {
+      atkHold = false;
+      aimAt = null;
+      aTgt = null;
+      return log("공격 보조 · 부활 기다리는 중");
+    }
+    if (P.hp < P.max * 0.5) drink("hp");
+    var cur = aTgt;
+    if (cur && (cur.dead || cur.hide || cur.hp <= 0 || mobs.indexOf(cur) < 0 || Math.hypot(cur.x - P.x, cur.y - P.y) > 330 || !clearLine(P.x, P.y - 4, cur.x, cur.y, 1))) cur = null;
+    var nb = assistPick();
+    if (!cur || (nb && nb !== cur && Math.hypot(nb.x - P.x, nb.y - P.y) < 0.6 * Math.hypot(cur.x - P.x, cur.y - P.y))) cur = nb;
+    aTgt = cur;
+    if (!cur || P.safe) {
+      atkHold = false;
+      aimAt = null;
+      return log("공격 보조 · " + (P.safe ? "안전지대" : "사거리 안에 몬스터 없음"));
+    }
+    var dx = cur.x - P.x,
+      dy = cur.y - P.y,
+      d = Math.hypot(dx, dy) || 1;
+    aimAt = cur;
+    atkHold = true;
+    var boss = MT[cur.type] && MT[cur.type].boss;
+    if (boss || (MT[cur.type] && MT[cur.type].lv >= 61)) {
+      if (CFG.buy && boss && !P.buf.at) drink("at");
+      if (CFG.buy && boss && !P.buf.sp) drink("sp");
+    }
+    if (CFG.askill) useSkills(-1, cur, d, dx, dy, boss);
+    log("공격 보조 · " + ((MT[cur.type] && MT[cur.type].name) || cur.type) + " 조준" + (boss ? " · 체력 " + Math.round((cur.hp / cur.max) * 100) + "%" : ""));
+  }
+
+  /* ===== 대상 고르기 칸 채우기 ===== */
+  var selT = null,
+    selM = null;
+  function fillSel() {
+    if (!selT) return;
+    var cur = CFG.target || "auto",
+      h = '<option value="auto">자동 (레벨에 맞는 사냥터 + 잡을 만한 보스)</option><optgroup label="사냥터만">';
+    ZL.forEach(function (z) {
+      h += '<option value="z:' + z.t + '">' + z.n + " (Lv." + z.lv + ")</option>";
+    });
+    h += '</optgroup><optgroup label="보스만 (죽어 있으면 그동안 사냥)">';
+    BOSSES.forEach(function (B) {
+      h += '<option value="b:' + B.t + '">' + B.n + " (Lv." + B.lv + ")</option>";
+    });
+    h += "</optgroup>";
+    if (selT._h !== h) {
+      selT.innerHTML = h;
+      selT._h = h;
+    }
+    selT.value = cur;
+    if (selT.value !== cur) selT.value = "auto";
+    selM.value = CFG.mode || "auto";
+  }
+
+  /* ===== 매 0.05초 ===== */
+  function tick() {
+    if (!CFG.on || !started) return;
+    if (performance.now() - zonesT > 60000) {
+      /* 사냥터 목록 다시 확인 (게임이 늦게 읽힌 차원이 있으면 추가) */
+      zonesT = performance.now();
+      var n0 = ZL.length;
+      buildZones();
+      buildBosses();
+      fillSel();
+      if (ZL.length !== n0) {
+        killT = {};
+        demote = {};
+        demoteT = {};
+        deaths = {};
+        if (window.__arcbotDebug) window.__arcbotDebug.killT = killT;
+      }
+    }
+    if (performance.now() < waitUntil) return;
+    if (askYesNow()) return wait(300);
+    if (CFG.mode === "assist") return assistTick();
+    if (document.activeElement && document.activeElement.tagName === "INPUT" && !ui.contains(document.activeElement)) return;
+    if (P.dead) {
+      if (!deadMarked) {
+        deadMarked = true;
+        if (lastBoss && performance.now() - lastBoss.at < 20000) {
+          bossBan[lastBoss.t] = performance.now() + 30 * 60000; /* 보스에서 죽음: 30분 쉼 */
+          (bossDeaths[lastBoss.t] = bossDeaths[lastBoss.t] || []).push(performance.now());
+          console.warn("[궁수 자동] 보스에서 죽음: " + lastBoss.t);
+        }
+        var dl = deaths[lastZone] || (deaths[lastZone] = []);
+        dl.push(performance.now());
+      }
+      atkHold = false;
+      endTarget(false);
+      resting = false;
+      log("부활 기다리는 중");
+      if (P.dt <= 0) press("resp");
+      return;
+    }
+    if (nearShop !== "pot") shopping = false;
+    deadMarked = false;
+    if (curZone() >= 0) lastZone = curZone();
+    if (statFix()) return wait(400);
+    allocStats();
+    equipBest();
+    fixPotSlots();
+    daily();
+
+    /* 이 사냥터에서 실제로 쏜 시간이 60초가 넘도록 한 마리도 못 잡으면 너무 센 곳 */
+    var nowT = performance.now(),
+      cz0 = curZone();
+    var xpNow = P.lv * 1e12 + P.xp;
+    if (xpNow > lastXp) noKill.t = 0;
+    lastXp = xpNow;
+    if (cz0 >= 0 && cz0 === targetZone() && atkHold && !resting) {
+      if (noKill.z !== cz0) {
+        noKill.z = cz0;
+        noKill.t = 0;
+      }
+      noKill.t += Math.min(250, nowT - noKill.last);
+      if (noKill.t > 60000) {
+        slowMark(cz0, 5);
+        noKill.t = 0;
+      }
+    }
+    noKill.last = nowT;
+
+    /* 체력 관리: 50% 아래 물약, 35% 아래면 쉬기 (쫓기면 야영지로, 아니면 제자리에서 회복) */
+    if (P.hp < P.max * 0.5) drink("hp");
+    var czn = curZone();
+    if (czn >= 0 && !resting && P.hp < P.max * 0.6 && chasers(220) >= 3) resting = true;
+    if (P.hp < P.max * 0.35 && czn >= 0 && !resting && !(tgt && tgt.hp < tgt.max * 0.15 && P.hp > P.max * 0.2)) resting = true;
+    if (resting) {
+      if (P.hp >= P.max * 0.85 || czn < 0) resting = false;
+      else {
+        aimAt = null;
+        atkHold = false;
+        endTarget(false);
+        if (chasers(400) > 0 || P.nd < 1) {
+          log("쫓기는 중 → 야영지로 피하는 중");
+          var cp = campPt(czn);
+          goTo(cp.x, cp.y, 30);
+        } else {
+          log("체력 회복 중 (" + Math.round((P.hp / P.max) * 100) + "%)");
+          stopMove();
+        }
+        return;
+      }
+    }
+
+    var cur = curZone(),
+      want = targetZone(),
+      B = wantBoss(),
+      inBR = curBossRoom();
+    if (inBR) lastBoss = { t: inBR.t, at: performance.now() };
+    /* 보스방 안이면 보스 먼저 (보스가 쓰러졌으면 전리품 줍고 나감) */
+    if (inBR && (B === inBR || !bossMob(inBR.t, true))) return goBoss(inBR);
+    if (cur >= 0 && questReady(cur) && !B) return doQuest(cur);
+    var tj = townJob();
+    /* 대장간에 한 번 다녀오면 4분은 다시 안 감 (재료 하나 생길 때마다 왕복하지 않게) */
+    if (lastTown === "smith" && tj !== "smith") smithCD = performance.now() + 4 * 60000;
+    lastTown = tj;
+    if (tj) {
+      if (!inPlaza()) {
+        goPlaza();
+        return log(lastMsg.replace("마을 광장으로", { job: "전직하러", j2: "2차 스킬 배우러", j3: "궁극기 배우러", bow: "활 사러", smith: "강화하러", buy: "물약 사러" }[tj] + " 광장으로"));
+      }
+      return doTown(tj);
+    }
+    if (B) {
+      endTarget(false);
+      return goBoss(B);
+    }
+    if (inBR) return goPlaza(); /* 보스방에 남아 있으면 나가기 */
+    if (cur !== want) {
+      endTarget(false);
+      return travelTo(want);
+    }
+    var sel = CFG.target || "auto";
+    if (sel.indexOf("b:") === 0) {
+      var SB = bossByT(sel.slice(2));
+      hunt(cur);
+      if (SB && !bossAlive(SB.t) && typeof bossLeftTxt === "function" && bossLeft(SB.t) > 0) {
+        var lt = bossLeftTxt(SB.t);
+        log(lastMsg.split(" · ")[0] + " · " + SB.n + " " + lt.at + " 등장 (" + lt.left + ")");
+      } else if (SB && bossTooHard(SB.t)) log(lastMsg.split(" · ")[0] + " · " + SB.n + "에게 너무 자주 죽어서 잠시 쉼 (장비·레벨을 올려 주세요)");
+      else if (SB && bossAlive(SB.t) && !bossKeysOk(SB)) log(lastMsg.split(" · ")[0] + " · " + SB.n + " 입장 재료 모자람");
+      return;
+    }
+    hunt(cur);
+  }
+
+  /* ===== 다른 창을 보거나 창을 내려도 게임이 돌게 =====
+     브라우저는 안 보이는 탭의 requestAnimationFrame을 멈추고 타이머도 1초에 한 번으로 늦춘다.
+     Web Worker의 타이머는 덜 늦춰지므로, 화면이 안 그려지는 동안에는 워커 신호로 게임 update()를 직접 돌린다. */
+  var lastRaf = performance.now(),
+    bgSteps = 0;
+  function bgStep() {
+    var now = performance.now();
+    if (now - lastRaf < 250 || !started) return;
+    var dt = Math.min(0.05, (now - t0) / 1000 || 0);
+    t0 = now;
+    try {
+      update(dt);
+      if (typeof sync === "function") sync(now);
+    } catch (e) {
+      console.warn("[궁수 자동] bg", e);
+    }
+    bgSteps++;
+  }
+  function keepAlive() {
+    (function raf() {
+      lastRaf = performance.now();
+      requestAnimationFrame(raf);
+    })();
+    var ok = false;
+    try {
+      var src = "setInterval(function(){postMessage(0)},33);",
+        w = new Worker(URL.createObjectURL(new Blob([src], { type: "text/javascript" })));
+      w.onmessage = bgStep;
+      ok = true;
+    } catch (e) {}
+    if (!ok) {
+      /* 워커를 못 만들면 보통 타이머로 (숨긴 탭에서는 느려짐) */
+      setInterval(bgStep, 33);
+    }
+  }
+
+  function init() {
+    buildZones();
+    buildBosses();
+    buildUI();
+    window.addEventListener(
+      "keydown",
+      function (e) {
+        if (e.code === "F8") {
+          e.preventDefault();
+          e.stopPropagation();
+          toggle();
+        }
+      },
+      true,
+    );
+    log(CFG.on ? "게임 시작을 기다리는 중" : "꺼짐 (F8로 켜기)");
+    /* 게임의 update()를 감싸서 매 프레임 판단 (0.1초마다보다 부드러움) */
+    var orig = window.update,
+      lastBot = 0;
+    window.update = function (dt) {
+      var now = performance.now();
+      if (now - lastBot >= 50) {
+        lastBot = now;
+        try {
+          tick();
+        } catch (e) {
+          console.warn("[궁수 자동]", e && e.stack ? e.stack.split("\n").slice(0, 3).join(" | ") : e);
+        }
+      }
+      /* 쏘기 직전에 과녁 쪽을 보게 (움직이는 중에도 자동 조준이 되게) */
+      if (CFG.on && aimAt && !aimAt.dead && atkHold) {
+        var ax = aimAt.x - P.x,
+          ay = aimAt.y - P.y,
+          al = Math.hypot(ax, ay) || 1;
+        P.face = { x: ax / al, y: ay / al };
+      }
+      return orig.apply(this, arguments);
+    };
+    keepAlive();
+    window.__arcbotDebug = { bosses: function () { return BOSSES; }, wantBoss: wantBoss, bossOk: bossOk, dps: myDps, town: townJob, buy: buyList, enh: enhPlan, zones: function () { return ZL; }, base: baseZone, open: function (i) { return zoneOpen(ZL[i]); }, findPath: findPath, targetZone: targetZone, curZone: curZone, killT: killT, cfg: CFG, tgt: function () { return tgt; }, bg: function () { return bgSteps; }, msg: function () { return lastMsg; }, demote: demote, why: function () { return demoteWhy; } };
+  }
+})();
