@@ -892,10 +892,21 @@
     });
     var row = document.createElement("span");
     row.style.cssText = "display:flex;gap:6px;align-items:center";
+    selJ = document.createElement("select");
+    selJ.innerHTML = '<option value="arc">🏹 궁수</option><option value="nec">💀 네크로맨서</option>';
+    selJ.value = PREF_JOB;
+    selJ.onchange = function () {
+      PREF_JOB = selJ.value === "nec" ? "nec" : "arc";
+      try {
+        localStorage.setItem("arcbot_job", PREF_JOB);
+      } catch (e) {}
+      selJ.blur();
+      log((PREF_JOB === "nec" ? "네크로맨서" : "궁수") + "로 키워요" + (P.job ? "" : " (Lv.10에 전직)"));
+    };
     selM = document.createElement("select");
     selM.innerHTML = '<option value="auto">전체 자동</option><option value="assist">공격 보조 (이동은 내가)</option>';
     selT = document.createElement("select");
-    [selM, selT].forEach(function (e) {
+    [selJ, selM, selT].forEach(function (e) {
       e.style.cssText = "font:12px sans-serif;max-width:230px;border-radius:5px;padding:1px 2px";
       /* 고르는 동안 게임 키(WASD 등)가 안 먹게 */
       e.addEventListener("keydown", function (ev) {
@@ -918,6 +929,7 @@
       endTarget(false);
       selT.blur();
     };
+    row.appendChild(selJ);
     row.appendChild(selM);
     row.appendChild(selT);
     ui.appendChild(uiB);
@@ -929,7 +941,13 @@
     paint();
   }
   function paint() {
-    uiB.textContent = CFG.on ? "🏹 자동 ON (F8)" : "자동 OFF (F8)";
+    uiB.textContent = CFG.on ? (JOBK() === "nec" ? "💀" : "🏹") + " 자동 ON (F8)" : "자동 OFF (F8)";
+    if (selJ) {
+      var jj = P.job === "nec" || P.job === "arc" ? P.job : PREF_JOB;
+      if (selJ.value !== jj) selJ.value = jj;
+      selJ.disabled = !!P.job; /* 전직하면 그 직업으로 고정 */
+      selJ.title = P.job ? "이미 전직한 직업으로 해요" : "Lv.10에 이 직업으로 전직해요";
+    }
     uiB.style.background = CFG.on ? "#7fd67f" : "#bbb";
   }
   function toggle() {
@@ -1613,7 +1631,10 @@
         }
         return;
       }
-      if (P.job) log(JOBNM[P.job] + " 전직 완료!");
+      if (P.job) {
+        log(JOBNM[P.job] + " 전직 완료!");
+        paint();
+      }
       $id("job").style.display = "none";
       wait(500);
       return;
@@ -2134,7 +2155,8 @@
 
   /* ===== 대상 고르기 칸 채우기 ===== */
   var selT = null,
-    selM = null;
+    selM = null,
+    selJ = null;
   function fillSel() {
     if (!selT) return;
     var cur = CFG.target || "auto",
@@ -2166,6 +2188,7 @@
       buildZones();
       buildBosses();
       fillSel();
+      paint();
       if (ZL.length !== n0) {
         killT = {};
         demote = {};
