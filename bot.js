@@ -538,6 +538,65 @@
   }
 
   /* ===== 장비: 무기 > 반지 > 방어구 세트 > 목걸이. 신화(6등급) 장비도 강화 수치(게임 enhStat)로 그대로 비교 ===== */
+  /* ===== 장비 "앞으로의 값" =====
+     지금 수치만 보면 많이 강화한 옛 장비를 계속 씀 → 새 지역 전설·신화 템을 못 키움.
+     그래서 ① 끝까지 키웠을 때 수치(천장)가 더 높고 ② 가방 재료·골드로 지금 바로 강화해서 지금 장비와 비슷해질 수 있으면 바꿈.
+     (강화는 장착한 장비에만 되니까 바꾼 뒤 대장간에서 바로 강화) */
+  function fullGoal(k, id) {
+    var it = ITEMS[id];
+    if (it.r >= 6) return 10;
+    return k === "w" || k === "ring" ? 7 : 5;
+  }
+  function slotOf(id) {
+    var it = ITEMS[id];
+    return it.t === "w" ? "w" : it.slot;
+  }
+  /* 가방 재료 · 골드로 기대값 기준 어디까지 강화되나 (확률 110-10n%: 실패하면 재료가 사라지니 재료 × 100/확률로 셈) */
+  function readyLv(id, l0, cap, pool) {
+    if (typeof smMats !== "function" || !CFG.smith) return l0;
+    var inv = pool || {},
+      g = (pool && pool.$g) || P.gold - goldKeep(),
+      l = l0;
+    for (var n = l0 + 1; n <= Math.min(10, cap); n++) {
+      var ch = Math.min(100, 110 - 10 * n) / 100,
+        m = smMats(id, n),
+        ok = true,
+        cost = ((100 + 50 * (n - 1)) * 10) / ch;
+      for (var q in m) {
+        var have = (q in inv ? inv[q] : (P.inv[q] | 0) - keepFor(q)),
+          need = Math.ceil(m[q] / ch);
+        if (have < need) ok = false;
+      }
+      if (!ok || g < cost) break;
+      for (q in m) inv[q] = (q in inv ? inv[q] : (P.inv[q] | 0) - keepFor(q)) - Math.ceil(m[q] / ch);
+      g -= cost;
+      l = n;
+    }
+    if (pool) pool.$g = g;
+    return l;
+  }
+  /* 지금 장비보다 천장이 높은(더 키울 가치가 있는) 장비가 가방에 있는지 → 있으면 지금 장비에 더 투자 안 함 */
+  var betterCache = { at: 0, v: {} };
+  function hasBetter(k, id) {
+    var now = performance.now();
+    if (now - betterCache.at > 5000) betterCache = { at: now, v: {} };
+    var key = k + ":" + id;
+    if (key in betterCache.v) return betterCache.v[key];
+    var f = k === "w" ? "b" : k === "ring" ? "ak" : k === "neck" ? "mr" : "df",
+      cap = enhStat(id, f, Math.max(P.enh[id] | 0, fullGoal(k, id))),
+      r = false;
+    for (var c in P.inv) {
+      var it = ITEMS[c];
+      if (!it || c === id || slotOf(c) !== k || !canUse(it)) continue;
+      if (k === "w" && P.job && it.cls && it.cls !== P.job && (typeof wJob !== "function" || it.cls !== wJob(P.job))) continue;
+      if (k !== "w" && it.t !== "a" && it.t !== "x") continue;
+      if (enhStat(c, f, Math.max(bestCopy(c).l, fullGoal(k, c))) > cap * 1.08) {
+        r = true;
+        break;
+      }
+    }
+    return (betterCache.v[key] = r);
+  }
   var lastEq = 0;
   function equipBest() {
     var now = performance.now();
@@ -545,20 +604,30 @@
     lastEq = now;
     var id, it;
     var bw = null,
-      bv = atkB();
+      bv = atkB(),
+      curV = bv,
+      curCap = P.eqW && ITEMS[P.eqW] ? enhStat(P.eqW, "b", Math.max(P.enh[P.eqW] | 0, fullGoal("w", P.eqW))) : 0,
+      bCap = curCap,
+      /* 지금 무기도 가방 재료로 바로 키울 수 있는 만큼 쳐 줌 (방금 바꾼 새 무기를 옛 무기로 되돌리지 않게) */
+      curSoon = P.eqW && ITEMS[P.eqW] && !hasBetter("w", P.eqW) ? enhStat(P.eqW, "b", readyLv(P.eqW, P.enh[P.eqW] | 0, fullGoal("w", P.eqW))) : curV;
     for (id in P.inv) {
       it = ITEMS[id];
-      if (!it || it.t !== "w" || !canUse(it)) continue;
+      if (!it || it.t !== "w" || !canUse(it) || id === P.eqW) continue;
       if (P.job && it.cls && it.cls !== P.job && (typeof wJob !== "function" || it.cls !== wJob(P.job))) continue;
-      var v = enhStat(id, "b", bestCopy(id).l);
-      if (v > bv) {
-        bv = v;
+      var bl = bestCopy(id).l,
+        v = enhStat(id, "b", bl),
+        cap = enhStat(id, "b", Math.max(bl, fullGoal("w", id))),
+        soon = enhStat(id, "b", readyLv(id, bl, fullGoal("w", id)));
+      /* 지금 더 세거나, 천장이 8% 넘게 높고 가방 재료로 바로 키우면 지금 무기의 97% 이상 */
+      if ((cap > curCap ? v > bv : v > Math.max(bv, curSoon * 1.03)) || (cap > bCap * 1.08 && soon >= curV && (bw === null || cap > bCap))) {
+        bv = Math.max(v, bv);
+        bCap = cap;
         bw = id;
       }
     }
     if (bw) {
       equip(bw, bestCopy(bw).k);
-      log("더 센 무기 장착: " + ITEMS[bw].n + (ITEMS[bw].r >= 6 ? " (신화)" : ""));
+      log((enhStat(bw, "b", bestCopy(bw).l) >= curV ? "더 센 무기 장착: " : "더 키울 무기로 바꿈: ") + ITEMS[bw].n + (ITEMS[bw].r >= 6 ? " (신화)" : ""));
     }
     function best(slot, f, f2) {
       var cur = P.eq[slot],
@@ -566,13 +635,21 @@
           return enhStat(id2, f, l) + (f2 ? 0.25 * enhStat(id2, f2, l) : 0);
         },
         cv = cur ? sc(cur) : -1,
+        cur0 = cv,
+        bCap = cur ? sc(cur, Math.max(P.enh[cur] | 0, fullGoal(slot, cur))) : -1,
+        cap0 = bCap,
+        soon0 = cur && !hasBetter(slot, cur) ? sc(cur, readyLv(cur, P.enh[cur] | 0, fullGoal(slot, cur))) : cv,
         b = null;
       for (var id2 in P.inv) {
         var t = ITEMS[id2];
-        if (!t || t.slot !== slot || (t.t !== "a" && t.t !== "x")) continue;
-        var v2 = sc(id2, bestCopy(id2).l);
-        if (v2 > cv) {
-          cv = v2;
+        if (!t || id2 === cur || t.slot !== slot || (t.t !== "a" && t.t !== "x") || !canUse(t)) continue;
+        var l2 = bestCopy(id2).l,
+          v2 = sc(id2, l2),
+          cap2 = sc(id2, Math.max(l2, fullGoal(slot, id2))),
+          soon2 = sc(id2, readyLv(id2, l2, fullGoal(slot, id2)));
+        if ((cap2 > cap0 ? v2 > cv : v2 > Math.max(cv, soon0 * 1.03)) || (cap2 > bCap * 1.08 && soon2 >= cur0 && (b === null || cap2 > bCap))) {
+          cv = Math.max(cv, v2);
+          bCap = cap2;
           b = id2;
         }
       }
@@ -631,13 +708,20 @@
     SL.forEach(function (sl) {
       var l = [];
       var cur = P.eq[sl];
-      if (cur) l.push({ id: cur, l: P.enh[cur] | 0, cur: true });
+      if (cur) {
+        var cl = P.enh[cur] | 0;
+        l.push({ id: cur, l: hasBetter(sl, cur) ? cl : readyLv(cur, cl, fullGoal(sl, cur)), l0: cl, cur: true });
+      }
       for (var id in P.inv) {
         var it = ITEMS[id];
         if (!it || it.t !== "a" || it.slot !== sl) continue;
         var bc = bestCopy(id);
         if (id === cur && bc.l <= (P.enh[cur] | 0)) continue;
-        l.push({ id: id, l: bc.l, k: bc.k });
+        /* 점수는 가방 재료로 바로 키울 수 있는 강화로 셈 (천장이 지금 것보다 높을 때만) */
+        var el = bc.l;
+        if (cur && enhStat(id, "df", Math.max(bc.l, fullGoal(sl, id))) > enhStat(cur, "df", Math.max(P.enh[cur] | 0, fullGoal(sl, cur))) * 1.08)
+          el = readyLv(id, bc.l, fullGoal(sl, id));
+        l.push({ id: id, l: el, l0: bc.l, k: bc.k });
       }
       l.sort(function (a, b) {
         return enhStat(b.id, "df", b.l) - enhStat(a.id, "df", a.l);
@@ -660,7 +744,7 @@
     });
     var cs = armorScore(curSel, lava),
       best = null,
-      bs = cs * 1.01;
+      bs = cs * 1.03;
     C.head.forEach(function (h) {
       C.body.forEach(function (bo) {
         C.feet.forEach(function (f) {
@@ -679,7 +763,7 @@
       if (!c || c.cur) return;
       equip(c.id, c.k);
     });
-    log("방어구 조합 바꿈: " + SL.map(function (sl) { return best[sl] ? ITEMS[best[sl].id].n + (best[sl].l ? " +" + best[sl].l : "") : "-"; }).join(" · "));
+    log("방어구 조합 바꿈: " + SL.map(function (sl) { var c = best[sl]; return c ? ITEMS[c.id].n + (c.l0 !== undefined && c.l > c.l0 ? " (+" + c.l + "까지 키움)" : c.l ? " +" + c.l : "") : "-"; }).join(" · "));
   }
 
   /* ===== 물약 (체력 · 공격력 · 공격 속도 · 마나) ===== */
@@ -726,6 +810,7 @@
   }
   function slotGoal(k, id) {
     var it = ITEMS[id];
+    if (hasBetter(k, id)) return Math.min(P.enh[id] | 0, it.r >= 6 ? 10 : 7); /* 더 키울 장비가 가방에 있음 → 이건 그만 */
     if (it.r >= 6) return 10;
     var old = itemTier(id) < myTier() - 2;
     if (k === "w" || k === "ring") return old ? 3 : 7;
