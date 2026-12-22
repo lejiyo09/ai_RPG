@@ -1904,8 +1904,10 @@
   }
   function bossOk(B, forced) {
     if (!P.job) return false;
-    if (!bossAlive(B.t) && !inBossRoom(B.t)) return false;
-    if (!inBossRoom(B.t) && !bossKeysOk(B)) return false;
+    /* 보스방 안이어도 보스가 없으면(이미 잡음 · 재등장 기다림) 줍을 전리품이 있을 때만 → 없으면 나감 (방 입구에서 들락날락 방지) */
+    var inR = inBossRoom(B.t);
+    if (!bossAlive(B.t) && !(inR && (bossMob(B.t, true) || myLoot()))) return false;
+    if (!inR && !bossKeysOk(B)) return false;
     if (forced) return !bossTooHard(B.t);
     if (!CFG.boss) return false;
     if (bossBan[B.t] && performance.now() < bossBan[B.t]) return false;
