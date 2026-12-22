@@ -538,14 +538,12 @@
   }
 
   /* ===== 장비: 무기 > 반지 > 방어구 세트 > 목걸이. 신화(6등급) 장비도 강화 수치(게임 enhStat)로 그대로 비교 ===== */
-  /* ===== 장비 "앞으로의 값" =====
+  /* ===== 장비 고르기: +0(기본) 수치가 더 높은 것을 키워서 씀 (전설·신화 등급 구분 없음) =====
      지금 수치만 보면 많이 강화한 옛 장비를 계속 씀 → 새 지역 전설·신화 템을 못 키움.
      그래서 ① 끝까지 키웠을 때 수치(천장)가 더 높고 ② 가방 재료·골드로 지금 바로 강화해서 지금 장비와 비슷해질 수 있으면 바꿈.
      (강화는 장착한 장비에만 되니까 바꾼 뒤 대장간에서 바로 강화) */
   function fullGoal(k, id) {
-    var it = ITEMS[id];
-    if (it.r >= 6) return 10;
-    return k === "w" || k === "ring" ? 7 : 5;
+    return 10; /* 전설 · 신화 모두 +10까지 (유저 요청 2026.12.22) */
   }
   function slotOf(id) {
     var it = ITEMS[id];
@@ -583,14 +581,14 @@
     var key = k + ":" + id;
     if (key in betterCache.v) return betterCache.v[key];
     var f = k === "w" ? "b" : k === "ring" ? "ak" : k === "neck" ? "mr" : "df",
-      cap = enhStat(id, f, Math.max(P.enh[id] | 0, fullGoal(k, id))),
+      cap = enhStat(id, f, 0),
       r = false;
     for (var c in P.inv) {
       var it = ITEMS[c];
       if (!it || c === id || slotOf(c) !== k || !canUse(it)) continue;
       if (k === "w" && P.job && it.cls && it.cls !== P.job && (typeof wJob !== "function" || it.cls !== wJob(P.job))) continue;
       if (k !== "w" && it.t !== "a" && it.t !== "x") continue;
-      if (enhStat(c, f, Math.max(bestCopy(c).l, fullGoal(k, c))) > cap * 1.08) {
+      if (enhStat(c, f, 0) > cap* 1.03) {
         r = true;
         break;
       }
@@ -606,7 +604,7 @@
     var bw = null,
       bv = atkB(),
       curV = bv,
-      curCap = P.eqW && ITEMS[P.eqW] ? enhStat(P.eqW, "b", Math.max(P.enh[P.eqW] | 0, fullGoal("w", P.eqW))) : 0,
+      curCap = P.eqW && ITEMS[P.eqW] ? enhStat(P.eqW, "b", 0) : 0,
       bCap = curCap,
       /* 지금 무기도 가방 재료로 바로 키울 수 있는 만큼 쳐 줌 (방금 바꾼 새 무기를 옛 무기로 되돌리지 않게) */
       curSoon = P.eqW && ITEMS[P.eqW] && !hasBetter("w", P.eqW) ? enhStat(P.eqW, "b", readyLv(P.eqW, P.enh[P.eqW] | 0, fullGoal("w", P.eqW))) : curV;
@@ -616,10 +614,10 @@
       if (P.job && it.cls && it.cls !== P.job && (typeof wJob !== "function" || it.cls !== wJob(P.job))) continue;
       var bl = bestCopy(id).l,
         v = enhStat(id, "b", bl),
-        cap = enhStat(id, "b", Math.max(bl, fullGoal("w", id))),
+        cap = enhStat(id, "b", 0),
         soon = enhStat(id, "b", readyLv(id, bl, fullGoal("w", id)));
       /* 지금 더 세거나, 천장이 8% 넘게 높고 가방 재료로 바로 키우면 지금 무기의 97% 이상 */
-      if ((cap > curCap ? v > bv : v > Math.max(bv, curSoon * 1.03)) || (cap > bCap * 1.08 && soon >= curV && (bw === null || cap > bCap))) {
+      if ((cap > curCap ? v > bv : v > Math.max(bv, curSoon * 1.03)) || (cap > bCap* 1.03 && soon >= curV && (bw === null || cap > bCap))) {
         bv = Math.max(v, bv);
         bCap = cap;
         bw = id;
@@ -627,6 +625,7 @@
     }
     if (bw) {
       equip(bw, bestCopy(bw).k);
+      townCD = smithCD = 0; /* 바꾼 장비 바로 강화하러 */
       log((enhStat(bw, "b", bestCopy(bw).l) >= curV ? "더 센 무기 장착: " : "더 키울 무기로 바꿈: ") + ITEMS[bw].n + (ITEMS[bw].r >= 6 ? " (신화)" : ""));
     }
     function best(slot, f, f2) {
@@ -636,7 +635,7 @@
         },
         cv = cur ? sc(cur) : -1,
         cur0 = cv,
-        bCap = cur ? sc(cur, Math.max(P.enh[cur] | 0, fullGoal(slot, cur))) : -1,
+        bCap = cur ? sc(cur, 0) : -1,
         cap0 = bCap,
         soon0 = cur && !hasBetter(slot, cur) ? sc(cur, readyLv(cur, P.enh[cur] | 0, fullGoal(slot, cur))) : cv,
         b = null;
@@ -645,9 +644,9 @@
         if (!t || id2 === cur || t.slot !== slot || (t.t !== "a" && t.t !== "x") || !canUse(t)) continue;
         var l2 = bestCopy(id2).l,
           v2 = sc(id2, l2),
-          cap2 = sc(id2, Math.max(l2, fullGoal(slot, id2))),
+          cap2 = sc(id2, 0),
           soon2 = sc(id2, readyLv(id2, l2, fullGoal(slot, id2)));
-        if ((cap2 > cap0 ? v2 > cv : v2 > Math.max(cv, soon0 * 1.03)) || (cap2 > bCap * 1.08 && soon2 >= cur0 && (b === null || cap2 > bCap))) {
+        if ((cap2 > cap0 ? v2 > cv : v2 > Math.max(cv, soon0 * 1.03)) || (cap2 > bCap* 1.03 && soon2 >= cur0 && (b === null || cap2 > bCap))) {
           cv = Math.max(cv, v2);
           bCap = cap2;
           b = id2;
@@ -655,6 +654,7 @@
       }
       if (b) {
         equip(b, bestCopy(b).k);
+        townCD = smithCD = 0;
         log("장착: " + ITEMS[b].n);
       }
     }
@@ -719,7 +719,7 @@
         if (id === cur && bc.l <= (P.enh[cur] | 0)) continue;
         /* 점수는 가방 재료로 바로 키울 수 있는 강화로 셈 (천장이 지금 것보다 높을 때만) */
         var el = bc.l;
-        if (cur && enhStat(id, "df", Math.max(bc.l, fullGoal(sl, id))) > enhStat(cur, "df", Math.max(P.enh[cur] | 0, fullGoal(sl, cur))) * 1.08)
+        if (cur && enhStat(id, "df", 0) > enhStat(cur, "df", 0)* 1.03)
           el = readyLv(id, bc.l, fullGoal(sl, id));
         l.push({ id: id, l: el, l0: bc.l, k: bc.k });
       }
@@ -763,6 +763,7 @@
       if (!c || c.cur) return;
       equip(c.id, c.k);
     });
+    townCD = smithCD = 0;
     log("방어구 조합 바꿈: " + SL.map(function (sl) { var c = best[sl]; return c ? ITEMS[c.id].n + (c.l0 !== undefined && c.l > c.l0 ? " (+" + c.l + "까지 키움)" : c.l ? " +" + c.l : "") : "-"; }).join(" · "));
   }
 
@@ -797,7 +798,7 @@
   }
 
   /* ===== 강화 =====
-     목표: 신화 +10 · 무기·반지 +7 (재료가 있으면 계속) · 방어구·목걸이 +5. 그 장비 사냥터가 지금보다 많이 낮으면 +3.
+     목표: 전설 · 신화 모두 +10 (+10은 그 지역 보스 재료가 있어야 함). 그 장비 사냥터가 지금보다 많이 낮으면 +3.
      +10은 보스 재료가 필요(있으면 함). 2차 스킬·궁극기 배울 골드는 남겨 둠. 주문서는 +7부터 씀 */
   function itemTier(id) {
     return smZoneIdx(id); /* 대장간 사냥터 번호 (SM_ZONE 순서 = 레벨 순서) */
@@ -810,11 +811,10 @@
   }
   function slotGoal(k, id) {
     var it = ITEMS[id];
-    if (hasBetter(k, id)) return Math.min(P.enh[id] | 0, it.r >= 6 ? 10 : 7); /* 더 키울 장비가 가방에 있음 → 이건 그만 */
+    if (hasBetter(k, id)) return Math.min(P.enh[id] | 0, 10); /* +0 수치가 더 높은 장비가 가방에 있음 → 이건 그만 */
     if (it.r >= 6) return 10;
-    var old = itemTier(id) < myTier() - 2;
-    if (k === "w" || k === "ring") return old ? 3 : 7;
-    return old ? 3 : 5;
+    /* 전설도 +10까지 (+10은 그 지역 보스 재료가 있어야 함). 지금 사냥터보다 한참 낮은 지역 장비는 곧 바뀌니 +3 */
+    return itemTier(id) < myTier() - 2 ? 3 : 10;
   }
   function goldKeep() {
     var g = 1500;
