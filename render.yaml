@@ -13,7 +13,7 @@ services:
         sync: false
       - key: NICK           # 게임 닉네임
         sync: false
-      - key: JOB            # nec = 네크로맨서, arc = 궁수
+      - key: JOB            # nec = 네크로맨서, arc = 궁수, war = 검사
         value: nec
       - key: STATUS_KEY     # 상태 페이지 비밀 키 (아무 긴 글자)
         generateValue: true

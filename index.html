@@ -47,6 +47,7 @@
   }
   a.bm.nec { background: var(--nec); }
   a.bm.arc { background: var(--arc); }
+  a.bm.war { background: #ff8a7a; }
   ol { padding-left: 22px; margin: 6px 0; }
   li { margin: 6px 0; }
   kbd {
@@ -87,10 +88,12 @@
     <div class="bms">
       <a class="bm nec" id="bm-nec" href="#">💀 네크로맨서 봇</a>
       <a class="bm arc" id="bm-arc" href="#">🏹 궁수 봇</a>
+      <a class="bm war" id="bm-war" href="#">⚔ 검사 봇</a>
     </div>
     <p class="note">끌어지지 않으면: 아무 페이지나 북마크(<kbd>Ctrl</kbd>+<kbd>D</kbd>)한 뒤 "수정"에서 URL 칸에 아래 코드를 붙여 넣어요.</p>
     <button class="copy" data-job="nec">네크로맨서 코드 복사</button>
     <button class="copy" data-job="arc">궁수 코드 복사</button>
+    <button class="copy" data-job="war">검사 코드 복사</button>
     <span class="note" id="copied"></span>
   </div>
 
@@ -102,7 +105,7 @@
       <li>북마크바의 <b>💀 네크로맨서 봇</b>을 눌러요. 화면 위 가운데에 봇 창이 뜨면 끝.</li>
       <li><kbd>F8</kbd> 또는 봇 창 버튼으로 켜기/끄기. 게임을 새로고침하면 봇도 꺼지니 북마크를 다시 눌러요.</li>
     </ol>
-    <p class="note">전직 전 캐릭터는 누른 북마크의 직업으로 Lv.10에 전직해요. 이미 전직한 캐릭터는 그 직업(궁수·네크로맨서)으로 해요.</p>
+    <p class="note">전직 전 캐릭터는 누른 북마크의 직업으로 Lv.10에 전직해요. 이미 전직한 캐릭터는 그 직업(궁수·네크로맨서·검사)으로 해요. 봇 창 맨 왼쪽 칸에서도 직업을 바꿀 수 있어요.</p>
   </div>
 
   <h2>봇이 하는 일</h2>
@@ -112,6 +115,7 @@
       <li><b>보스 자동 사냥</b>: 5분 안에 잡을 수 있고 한 방에 죽지 않을 보스만. 죽으면 그 보스는 30분 쉬어요.</li>
       <li><b>네크로맨서</b>: 낫으로 한 대 때려 표시 → 스켈레톤 · 강화 · 거대 해골, 몬스터가 붙으면 피하면서 소환수에게 맡겨요.
         사냥터는 "초당 경험치 × 안전"이 가장 좋은 곳을 골라요.</li>
+      <li><b>검사</b>: 붙어서 베기 · Q 전 방향 베기 · E 광분화 · R 대지 붕괴(무리·보스), 체력이 낮으면 물러나 회복.</li>
       <li>봇 창에서 사냥터·보스 하나만 고르기, 공격 보조 모드(이동은 내가)도 쓸 수 있어요.</li>
     </ul>
   </div>
@@ -139,7 +143,7 @@
       "document.body.appendChild(s)})()"
     );
   }
-  ["nec", "arc"].forEach(function (j) {
+  ["nec", "arc", "war"].forEach(function (j) {
     var a = document.getElementById("bm-" + j);
     a.href = code(j);
     a.addEventListener("click", function (e) {

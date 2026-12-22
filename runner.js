@@ -7,7 +7,7 @@
      PASSWORD     게임 비밀번호 (필수)
      NICK         게임 닉네임 (처음 접속하는 기기라 이름을 물을 때만 씀)
      STATUS_KEY   상태 페이지 비밀 키. 정하면 /?key=값 으로만 볼 수 있음 (권장)
-     JOB          키울 직업: nec(네크로맨서) · arc(궁수). 기본 nec. 이미 전직한 캐릭터면 그 직업으로 함
+     JOB          키울 직업: nec(네크로맨서) · arc(궁수) · war(검사). 기본 nec. 이미 전직한 캐릭터면 그 직업으로 함
      GAME_URL     기본 https://ailen6161.github.io/Legend-RPG/ (늘 최신 게임을 엶: html 파일을 바꿀 필요 없음)
      VER_CHECK_MIN 새 게임 버전 확인 간격(분), 기본 5. 새 버전이 나오면 저장하고 다시 켬
      PORT         렌더가 자동으로 넣음 */
@@ -24,8 +24,8 @@ const NICK = process.env.NICK || "";
 const KEY = process.env.STATUS_KEY || "";
 const PORT = +process.env.PORT || 10000;
 const BOT = fs.readFileSync(path.join(__dirname, "bot.js"), "utf8");
-const JOB = (process.env.JOB || "nec").trim() === "arc" ? "arc" : "nec";
-const JOB_NM = JOB === "arc" ? "궁수" : "네크로맨서";
+const JOB = ["arc", "nec", "war"].includes((process.env.JOB || "nec").trim()) ? (process.env.JOB || "nec").trim() : "nec";
+const JOB_NM = { arc: "궁수", nec: "네크로맨서", war: "검사" }[JOB];
 const VER_CHECK_MIN = +process.env.VER_CHECK_MIN || 5;
 const RESTART_EVERY_H = +process.env.RESTART_EVERY_H || 6; /* 메모리가 쌓이지 않게 몇 시간마다 새로 켬 */
 

@@ -40,12 +40,12 @@
   /* 키울 직업: 서버 실행기(JOB=nec) 또는 localStorage "arcbot_job" (arc 궁수 · nec 네크로맨서). 이미 전직했으면 그 직업 */
   var PREF_JOB = (function () {
     var j = window.__botJob || localStorage.getItem("arcbot_job") || "arc";
-    return j === "nec" ? "nec" : "arc";
+    return j === "nec" || j === "war" ? j : "arc";
   })();
   function JOBK() {
-    return P.job === "nec" || P.job === "arc" ? P.job : PREF_JOB;
+    return P.job === "nec" || P.job === "arc" || P.job === "war" ? P.job : PREF_JOB;
   }
-  var JOBNM = { arc: "궁수", nec: "네크로맨서" };
+  var JOBNM = { arc: "궁수", nec: "네크로맨서", war: "검사" };
   var CFG = { on: true, smith: true, buy: true, learn: true, daily: true, boss: true, target: "auto", mode: "auto", askill: true };
   try {
     var _c = JSON.parse(localStorage.getItem(LS) || "{}");
@@ -893,15 +893,15 @@
     var row = document.createElement("span");
     row.style.cssText = "display:flex;gap:6px;align-items:center";
     selJ = document.createElement("select");
-    selJ.innerHTML = '<option value="arc">🏹 궁수</option><option value="nec">💀 네크로맨서</option>';
+    selJ.innerHTML = '<option value="arc">🏹 궁수</option><option value="nec">💀 네크로맨서</option><option value="war">⚔ 검사</option>';
     selJ.value = PREF_JOB;
     selJ.onchange = function () {
-      PREF_JOB = selJ.value === "nec" ? "nec" : "arc";
+      PREF_JOB = selJ.value === "nec" || selJ.value === "war" ? selJ.value : "arc";
       try {
         localStorage.setItem("arcbot_job", PREF_JOB);
       } catch (e) {}
       selJ.blur();
-      log((PREF_JOB === "nec" ? "네크로맨서" : "궁수") + "로 키워요" + (P.job ? "" : " (Lv.10에 전직)"));
+      log(JOBNM[PREF_JOB] + "(으)로 키워요" + (P.job ? "" : " (Lv.10에 전직)"));
     };
     selM = document.createElement("select");
     selM.innerHTML = '<option value="auto">전체 자동</option><option value="assist">공격 보조 (이동은 내가)</option>';
@@ -941,9 +941,9 @@
     paint();
   }
   function paint() {
-    uiB.textContent = CFG.on ? (JOBK() === "nec" ? "💀" : "🏹") + " 자동 ON (F8)" : "자동 OFF (F8)";
+    uiB.textContent = CFG.on ? { nec: "💀", war: "⚔", arc: "🏹" }[JOBK()] + " 자동 ON (F8)" : "자동 OFF (F8)";
     if (selJ) {
-      var jj = P.job === "nec" || P.job === "arc" ? P.job : PREF_JOB;
+      var jj = JOBK();
       if (selJ.value !== jj) selJ.value = jj;
       selJ.disabled = !!P.job; /* 전직하면 그 직업으로 고정 */
       selJ.title = P.job ? "이미 전직한 직업으로 해요" : "Lv.10에 이 직업으로 전직해요";
@@ -1227,19 +1227,31 @@
   /* 서서 쏘면 치명타 50%(피해 5배)라 피하면서 쏘는 것보다 훨씬 셈.
      그래서 체력이 넉넉하고 붙은 놈이 2마리 이하이며 체력이 빨리 안 빠지면 제자리에서 쏜다.
      용암 특기 범위·날아오는 화살은 늘 피함 */
+  var kiteUntil = 0,
+    kiteCool = 0;
   function needKite(zi) {
+    var now = performance.now(),
+      k = needKite0(zi);
+    /* 흔들림 막기: 피하기 시작하면 0.7초는 계속, 멈추면 0.4초는 다시 안 피함 (용암 장판은 늘 바로 피함) */
+    if (k && !kiting && now < kiteCool && lavaDanger(P.x, P.y) <= 0) k = false;
+    if (k && !kiting) kiteUntil = now + 700;
+    if (!k && kiting && now < kiteUntil) k = true;
+    if (!k && kiting) kiteCool = now + 400;
+    return (kiting = k);
+  }
+  function needKite0(zi) {
     var T = threats(zi),
       loss = hpLoss(),
       /* 한 번 피하기 시작하면 조금 더 멀어질 때까지 계속 (피하기↔다가가기 반복 방지) */
       R = kiting ? 175 : 125,
       close = 0;
-    if (lavaDanger(P.x, P.y) > 0) return (kiting = true);
+    if (lavaDanger(P.x, P.y) > 0) return true;
+    /* 날아오는 화살: 체력이 넉넉하면 그냥 맞고 서서 쏨 (서서 쏘기 치명타 50%가 더 이득) */
     var sl = incomingShots();
-    if (sl.length > 0 && shotDanger(sl, P.x, P.y) > 0) return (kiting = true);
+    if (sl.length > 0 && (P.hp < P.max * 0.75 || loss > 0.1) && shotDanger(sl, P.x, P.y) > 0) return true;
     for (var i = 0; i < T.length; i++) if (T[i].d < (T[i].rg ? 110 : R)) close++;
     var tank = P.hp > P.max * (kiting ? 0.75 : 0.6) && close <= 2 && loss < 0.12;
-    kiting = close > 0 && !tank;
-    return kiting;
+    return close > 0 && !tank;
   }
   /* ===== 스킬: Q 화살 난사 · E 거대 화살(꿰뚫음) · R 폭풍 화살(사방 32발 × 3번) =====
      스킬은 서서 쏘기 치명타가 안 붙으니 기본 공격 사이사이에. 마나가 모자라면 마나 물약 */
@@ -1289,8 +1301,35 @@
     }
     if (P.j2 && !(P.sk2 > 0) && typeof skill2 === "function" && P.mp >= c15 && (nS >= 2 || gi) && big && necMarked(m)) skill2();
   }
+  /* 검사 스킬: Q 전 방향 베기(내 둘레 약 90, ×2) · E 광분화(8초 공격력 ×1.3 · 공속 ×1.5) · R 대지 붕괴(둘레 210, ×30 + 3초 기절) */
+  function nearCount(r) {
+    var n = 0;
+    for (var j = 0; j < mobs.length; j++) {
+      var q = mobs[j];
+      if (q.dead || q.hide || othersHit(q) || apart(q)) continue;
+      if (Math.hypot(q.x - P.x, q.y - P.y) < r + (typeof mobBR === "function" ? mobBR(q) - 16 : 0)) n++;
+    }
+    return n;
+  }
+  function warSkills(m, d, isBoss) {
+    var c = skCost(),
+      c15 = Math.round(c * 1.5),
+      big = isBoss || (m.max > 0 && m.hp > m.max * 0.4),
+      br = typeof mobBR === "function" ? mobBR(m) - 16 : 0;
+    if (P.mp < c15 && P.mm > 0) drink("mp");
+    if (P.j3 && !(P.sk3 > 0) && typeof skill3 === "function" && P.mp >= c15 && (nearCount(190) >= 3 || (big && d < 170 + br))) {
+      skill3();
+      return;
+    }
+    if (P.j2 && !(P.sk2 > 0) && !(P.bz > 0) && typeof skill2 === "function" && P.mp >= c15 && d < 120 + br && (big || nearCount(120) >= 2)) {
+      skill2();
+      return;
+    }
+    if (P.sk <= 0 && P.mp >= c && (nearCount(85) >= 2 || (big && d < 80 + br))) skill();
+  }
   function useSkills(zi, m, d, dx, dy, isBoss) {
     if (P.job === "nec" && !P.safe && !(P.stun > 0)) return necSkills(m, d, isBoss);
+    if (P.job === "war" && !P.safe && !(P.stun > 0)) return warSkills(m, d, isBoss);
     if (P.job !== "arc" || P.safe || P.stun > 0) return;
     var big = isBoss || (m.max > 0 && m.hp > m.max * 0.35); /* 거의 다 잡은 놈에게는 아끼기 */
     var c = skCost(),
@@ -1382,7 +1421,7 @@
       ranged = aj === "arc" || aj === "mag"; /* 전직 전에도 활을 들면 쏨 */
     if (!ranged) {
       /* 근접 (전직 전 · 네크로맨서 낫) */
-      var reach = P.job === "nec" ? 58 + Math.min(30, (typeof mobBR === "function" ? mobBR(m) : 16) - 16) : 60;
+      var reach = P.job === "nec" || P.job === "war" ? 56 + Math.min(30, (typeof mobBR === "function" ? mobBR(m) : 16) - 16) : 60;
       aimAt = d < 120 ? m : null;
       atkHold = d < reach;
       var pets = P.job === "nec" && ((typeof necS !== "undefined" && necS.length && necS[0].t > 1) || (typeof necG !== "undefined" && necG));
@@ -1415,7 +1454,7 @@
       if (d > reach - 18 || P.safe || !inZoneRect(P.x, P.y, zi, 6)) goTo(m.x, m.y, 20);
       else stopMove();
       if (atkHold && !tgtFirstShot) tgtFirstShot = now;
-      if (P.job === "nec") {
+      if (P.job === "nec" || P.job === "war") {
         useSkills(zi, m, d, dx, dy);
         if (ZL[zi].lv >= 61 && d < 200) {
           if (!P.buf.at) drink("at");
@@ -1640,7 +1679,7 @@
       return;
     }
     if (job === "j2" || job === "j3") {
-      var nm = JOBK() === "nec" ? (job === "j2" ? "2차 스킬(스켈레톤 강화)" : "궁극기(거대 해골)") : job === "j2" ? "2차 스킬(거대 화살)" : "궁극기(폭풍 화살)";
+      var nm = { nec: ["2차 스킬(스켈레톤 강화)", "궁극기(거대 해골)"], war: ["2차 스킬(광분화)", "궁극기(대지 붕괴)"], arc: ["2차 스킬(거대 화살)", "궁극기(폭풍 화살)"] }[JOBK()][job === "j2" ? 0 : 1];
       log(nm + " 배우러 가는 중");
       if (!atJob()) return;
       var lb = document.querySelector(job === "j2" ? "#jbody [data-j2]" : "#jbody [data-j3]");
@@ -1802,6 +1841,11 @@
   }
   /* 내 피해 어림 (초당): 기본 공격(서서 쏘기 치명타 반쯤) + 스킬 조금 */
   function myDps() {
+    if (P.job === "war" && typeof baseDmg === "function") {
+      var wb = baseDmg(),
+        j3c = typeof J3_CD !== "undefined" ? J3_CD : 30;
+      return (wb / 0.73 + (2 * wb) / 5 + (P.j3 ? (30 * wb) / j3c : 0)) * (P.j2 ? 1.15 : 1);
+    }
     if (JOBK() === "nec" && P.job === "nec" && typeof baseDmg === "function") {
       var b = baseDmg(),
         e = P.j2 ? 1.25 : 1;
@@ -1965,11 +2009,13 @@
       HI = 600;
     }
     /* 네크로맨서: 표시(낫으로 한 대)가 없으면 붙어서 때리고, 있으면 물러나 소환수에게 맡김 */
+    /* 검사: 늘 붙어서 (물러날 때만 떨어짐) */
     var nec = P.job === "nec",
-      needMark = nec && !necMarked(tg) && !bossRetreat,
-      reachN = 60 + Math.min(40, (typeof mobBR === "function" ? mobBR(tg) : 16) - 16);
+      war = P.job === "war",
+      needMark = (nec && !necMarked(tg) && !bossRetreat) || (war && !bossRetreat),
+      reachN = (war ? 56 : 60) + Math.min(40, (typeof mobBR === "function" ? mobBR(tg) : 16) - 16);
     hzNoBody = needMark;
-    if (nec && !bossRetreat) {
+    if ((nec || war) && !bossRetreat) {
       if (needMark) {
         LO = 0;
         HI = 1e9;
@@ -1997,7 +2043,7 @@
       if (!clearLine(x, y - 4, tg.x, tg.y, 1)) s -= 200;
       return s;
     }
-    var here = score(P.x, P.y) + (nec ? 20 : 60) /* 서 있으면 치명타 50% */,
+    var here = score(P.x, P.y) + (nec || war ? 20 : 60) /* 서 있으면 치명타 50% */,
       best = null,
       bs = here;
     for (var a = 0; a < 16; a++) {
@@ -2026,7 +2072,7 @@
     }
     var los = clearLine(P.x, P.y - 4, tg.x, tg.y, 1),
       canShoot = los && d < 315 && !P.safe && !tg.hide;
-    if (nec) {
+    if (nec || war) {
       canShoot = !P.safe && !tg.hide && d < reachN;
       aimAt = d < 200 && !tg.hide ? tg : null;
       if (aimAt) P.face = { x: dx / d, y: dy / d };
@@ -2038,7 +2084,7 @@
       if (canShoot) useSkills(-1, tg, d, dx, dy, true);
     }
     hzNoBody = false;
-    log("보스 " + B.n + (nec ? (needMark ? " · 표시하러 붙는 중" : " · 소환수 공격 중") : "") + " · 체력 " + Math.max(0, Math.round((m.hp / m.max) * 100)) + "%" + (tg !== m ? " (알·졸개 먼저)" : "") + (bossRetreat ? " · 물러나는 중" : ""));
+    log("보스 " + B.n + (nec ? (needMark ? " · 표시하러 붙는 중" : " · 소환수 공격 중") : "") + (war ? (bossRetreat ? "" : " · 붙어서 베는 중") : "") + " · 체력 " + Math.max(0, Math.round((m.hp / m.max) * 100)) + "%" + (tg !== m ? " (알·졸개 먼저)" : "") + (bossRetreat ? " · 물러나는 중" : ""));
   }
   /* 보스방으로 가기 */
   var bossGo = { t: null, at: 0 };
@@ -2112,7 +2158,7 @@
       var boss = MT[m.type].boss;
       if (!boss && othersHit(m)) continue;
       var d = Math.hypot(m.x - P.x, m.y - P.y);
-      if (d > 310 || !clearLine(P.x, P.y - 4, m.x, m.y, 1)) continue;
+      if (d > (meleeJob() ? 130 : 310) || !clearLine(P.x, P.y - 4, m.x, m.y, 1)) continue;
       var sc = d - (m.type === "ldegg" ? 400 : 0) - (m.ch ? 30 : 0); /* 알 · 나를 쫓는 놈 먼저 */
       if (sc < bd) {
         bd = sc;
@@ -2120,6 +2166,10 @@
       }
     }
     return best;
+  }
+  function meleeJob() {
+    var aj = typeof atkJob === "function" ? atkJob() : P.job;
+    return !(aj === "arc" || aj === "mag" || aj === "hea");
   }
   function assistTick() {
     if (P.dead) {
@@ -2143,7 +2193,7 @@
       dy = cur.y - P.y,
       d = Math.hypot(dx, dy) || 1;
     aimAt = cur;
-    atkHold = true;
+    atkHold = !meleeJob() || d < 56 + Math.min(40, (typeof mobBR === "function" ? mobBR(cur) : 16) - 16);
     var boss = MT[cur.type] && MT[cur.type].boss;
     if (boss || (MT[cur.type] && MT[cur.type].lv >= 61)) {
       if (CFG.buy && boss && !P.buf.at) drink("at");
@@ -2179,6 +2229,28 @@
   }
 
   /* ===== 매 0.05초 ===== */
+  /* 결정 흔들림 막기: 새 결정은 ms 동안 계속 같을 때만 따름 (잠깐 바뀌었다 돌아오는 값 때문에 왔다 갔다 하지 않게).
+     off = 값이 없어지는 쪽(null/-1)은 바로 따름 */
+  var holdS = {};
+  function steady(k, v, ms, off) {
+    var h = holdS[k],
+      now = performance.now();
+    if (!h) h = holdS[k] = { v: v, cand: v, at: now };
+    if (v === h.v) {
+      h.cand = v;
+      return v;
+    }
+    if (off && (v === null || v === undefined || v === off)) {
+      h.v = h.cand = v;
+      return v;
+    }
+    if (v !== h.cand) {
+      h.cand = v;
+      h.at = now;
+    }
+    if (now - h.at >= ms) h.v = v;
+    return h.v;
+  }
   function tick() {
     if (!CFG.on || !started) return;
     if (performance.now() - zonesT > 60000) {
@@ -2271,14 +2343,16 @@
     }
 
     var cur = curZone(),
-      want = targetZone(),
-      B = wantBoss(),
+      want0 = targetZone(),
+      want = zoneOpen(ZL[want0]) ? steady("zone", want0, 4000) : want0,
+      B = steady("boss", wantBoss(), 3000, null),
       inBR = curBossRoom();
+    if (want !== want0 && !zoneOpen(ZL[want])) want = want0;
     if (inBR) lastBoss = { t: inBR.t, at: performance.now() };
     /* 보스방 안이면 보스 먼저 (보스가 쓰러졌으면 전리품 줍고 나감) */
     if (inBR && (B === inBR || !bossMob(inBR.t, true))) return goBoss(inBR);
     if (cur >= 0 && questReady(cur) && !B) return doQuest(cur);
-    var tj = townJob();
+    var tj = steady("town", townJob(), 1500, null);
     /* 대장간에 한 번 다녀오면 4분은 다시 안 감 (재료 하나 생길 때마다 왕복하지 않게) */
     if (lastTown === "smith" && tj !== "smith") smithCD = performance.now() + 4 * 60000;
     lastTown = tj;
@@ -2384,7 +2458,39 @@
           al = Math.hypot(ax, ay) || 1;
         P.face = { x: ax / al, y: ay / al };
       }
-      return orig.apply(this, arguments);
+      /* 이동: 게임이 클릭 이동(P.tx)을 없앰(2026.12.21) → 봇이 정한 목적지(P.tx, P.ty) 쪽으로 조이스틱(JOY)을 이번 프레임만 기울임.
+         내가 방향키를 누르거나 화면 조이스틱을 쓰는 동안에는 봇 이동을 멈춤 (옛 게임과 같게) */
+      var jo = null;
+      if (P.tx != null) {
+        var uk = false;
+        try {
+          uk = !!(keys.a || keys.d || keys.w || keys.s || keys.ArrowLeft || keys.ArrowRight || keys.ArrowUp || keys.ArrowDown);
+        } catch (e) {}
+        if (!CFG.on || uk || P.dead || (typeof JOY !== "undefined" && JOY.on)) P.tx = null;
+        else if (typeof JOY !== "undefined") {
+          var mx = P.tx - P.x,
+            my = P.ty - P.y,
+            md = Math.hypot(mx, my);
+          if (md < 6) P.tx = null;
+          else {
+            jo = { on: JOY.on, x: JOY.x, y: JOY.y, px: P.x, py: P.y };
+            JOY.on = 1;
+            JOY.x = mx / md;
+            JOY.y = my / md;
+          }
+        }
+      }
+      try {
+        return orig.apply(this, arguments);
+      } finally {
+        if (jo) {
+          JOY.on = jo.on;
+          JOY.x = jo.x;
+          JOY.y = jo.y;
+          /* 벽에 막혀 못 움직이면 목적지 지움 (옛 게임 클릭 이동과 같게) */
+          if (P.tx != null && Math.abs(P.x - jo.px) + Math.abs(P.y - jo.py) < 0.05 && !(P.stun > 0) && !P.sit) P.tx = null;
+        }
+      }
     };
     keepAlive();
     window.__arcbotDebug = { bosses: function () { return BOSSES; }, wantBoss: wantBoss, bossOk: bossOk, dps: myDps, town: townJob, buy: buyList, enh: enhPlan, zones: function () { return ZL; }, base: baseZone, open: function (i) { return zoneOpen(ZL[i]); }, findPath: findPath, targetZone: targetZone, curZone: curZone, killT: killT, cfg: CFG, tgt: function () { return tgt; }, bg: function () { return bgSteps; }, msg: function () { return lastMsg; }, demote: demote, why: function () { return demoteWhy; } };
