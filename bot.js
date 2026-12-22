@@ -46,7 +46,7 @@
     return P.job === "nec" || P.job === "arc" || P.job === "war" ? P.job : PREF_JOB;
   }
   var JOBNM = { arc: "궁수", nec: "네크로맨서", war: "검사" };
-  var CFG = { on: true, smith: true, buy: true, learn: true, daily: true, boss: true, target: "auto", mode: "auto", askill: true };
+  var CFG = { on: true, smith: true, buy: true, learn: true, daily: true, boss: true, target: "auto", mode: "auto", askill: true, farm: true };
   try {
     var _c = JSON.parse(localStorage.getItem(LS) || "{}");
     for (var k in _c) CFG[k] = _c[k];
@@ -228,6 +228,8 @@
       /* 사냥터 지정: 들어갈 수 있으면 그곳만 */
       for (var zi = 0; zi < ZL.length; zi++) if (ZL[zi].t === sel.slice(2) && zoneOpen(ZL[zi])) return zi;
     }
+    var fp = farmPlan();
+    if (fp && fp.zi >= 0) return fp.zi;
     var b = baseZone();
     while (b > 0) {
       if (demote[b] !== undefined) {
@@ -751,7 +753,7 @@
       if (l >= slotGoal(k, id) || n > 10) continue;
       var m = smMats(id, n),
         ok = true;
-      for (var q in m) if ((P.inv[q] | 0) < m[q]) ok = false;
+      for (var q in m) if ((P.inv[q] | 0) < m[q] || (P.inv[q] | 0) - m[q] < keepFor(q)) ok = false;
       if (!ok) continue;
       var cost = (100 + 50 * (n - 1)) * 10;
       if (P.gold < cost + goldKeep()) {
@@ -881,7 +883,8 @@
       '<label style="cursor:pointer"><input type="checkbox" data-k="learn"> 스킬 배우기</label> ' +
       '<label style="cursor:pointer"><input type="checkbox" data-k="daily"> 보상 받기</label> ' +
       '<label style="cursor:pointer"><input type="checkbox" data-k="boss"> 보스 자동</label> ' +
-      '<label style="cursor:pointer"><input type="checkbox" data-k="askill"> 보조 때 스킬</label>';
+      '<label style="cursor:pointer"><input type="checkbox" data-k="askill"> 보조 때 스킬</label> ' +
+      '<label style="cursor:pointer" title="보스 입장 재료가 모자라면 그 재료가 나오는 사냥터에서 사냥"><input type="checkbox" data-k="farm"> 재료 파밍</label>';
     opt.querySelectorAll("input").forEach(function (c) {
       c.checked = !!CFG[c.getAttribute("data-k")];
       c.onchange = function () {
@@ -1881,12 +1884,139 @@
     if (B.t !== "ldr" && P.lv < B.lv - 30) return false;
     return hp / myDps() < 300 && P.max > bossHit(B.t) * 3;
   }
+  /* ===== 보스 입장 재료 파밍 =====
+     천상의 수호룡 = 천공의 섬 6곳 셋째 재료(_m3) 2개씩 · 서리 거인왕/크라켄 = 산/바다 6곳 셋째 재료 2개씩 (필드 몬스터 5%)
+     용암 드래곤 = 킹 슬라임 왕관 · 고블린 족장 투구 · 해골 왕 해골 · 룬 골렘 수정 (보스 전리품)
+     모자란 재료 → 게임 드랍표(DROPS)에서 나오는 몬스터 → 그 사냥터에서 사냥 (보스에게서 나오면 그 보스) */
+  var dropSrc = null,
+    dropN = -1;
+  function dropsOf(k) {
+    if (typeof DROPS === "undefined") return [];
+    var n = Object.keys(DROPS).length;
+    if (!dropSrc || n !== dropN) {
+      dropSrc = {};
+      dropN = n;
+      for (var t in DROPS)
+        (DROPS[t] || []).forEach(function (d) {
+          if (!d || !d[0]) return;
+          var a = (dropSrc[d[0]] = dropSrc[d[0]] || []);
+          if (!a.some(function (x) { return x.t === t; })) a.push({ t: t, c: +d[1] || 0 });
+        });
+    }
+    return dropSrc[k] || [];
+  }
+  /* 보스에 들어가는 데 필요한 재료 [{k, n}] (이미 열려 있으면 없음) */
+  function bossNeeds(B) {
+    try {
+      if (B.t === "ldr") {
+        if (typeof LZ === "undefined" || (LZ.gate && LZ.gate.open) || (LZ.flame && LZ.flame.lit) || typeof LZ_KEYS === "undefined") return [];
+        return LZ_KEYS.map(function (k) { return { k: k, n: 1 }; });
+      }
+      var p = B.p;
+      if (!p) return [];
+      if (p.sdk && typeof SDK !== "undefined") {
+        if (typeof SD_PASS !== "undefined" && SD_PASS) return [];
+        var sn = typeof SD_NEED !== "undefined" ? SD_NEED : 2;
+        return SDK.map(function (k) { return { k: k, n: sn }; });
+      }
+      if (p.dfk && typeof DFAZ !== "undefined" && DFAZ[p.dfk]) {
+        var A = DFAZ[p.dfk];
+        if (A.pass) return [];
+        var dn = typeof DFB_NEED !== "undefined" ? DFB_NEED : 2;
+        return A.need.map(function (k) { return { k: k, n: dn }; });
+      }
+    } catch (e) {}
+    return [];
+  }
+  /* 재료를 모을 보스: 고른 보스 하나, 또는 자동이면 이길 만한 보스들 (센 보스부터) */
+  function bossStrong(B) {
+    if (!P.job) return false;
+    if (B.t !== "ldr" && P.lv < B.lv - 30) return false;
+    if (B.p && B.p.need && P.lv < B.p.need) return false;
+    return MT[B.t].hp / myDps() < 300 && P.max > bossHit(B.t) * 3;
+  }
+  function farmGoals() {
+    if (!CFG.farm || !P.job) return [];
+    var sel = CFG.target || "auto";
+    if (sel.indexOf("b:") === 0) {
+      var B = bossByT(sel.slice(2));
+      return B && !bossTooHard(B.t) && !(B.p && B.p.need && P.lv < B.p.need) ? [B] : [];
+    }
+    if (sel !== "auto" || !CFG.boss) return [];
+    var g = [];
+    for (var i = BOSSES.length - 1; i >= 0; i--) if (!(bossBan[BOSSES[i].t] > performance.now()) && bossStrong(BOSSES[i])) g.push(BOSSES[i]);
+    return g;
+  }
+  /* 모으는 중인 재료는 대장간에서 쓰지 않음 */
+  function keepFor(k) {
+    var n = 0;
+    farmGoals().forEach(function (B) {
+      bossNeeds(B).forEach(function (x) {
+        if (x.k === k) n = Math.max(n, x.n);
+      });
+    });
+    return n;
+  }
+  var farmBan = {},
+    farmCache = { at: 0, v: null },
+    farmNow = null;
+  function farmPlan() {
+    var now = performance.now();
+    if (now - farmCache.at < 1000) return farmCache.v;
+    farmCache.at = now;
+    var best = null;
+    farmGoals().some(function (B) {
+      var miss = bossNeeds(B).filter(function (x) {
+        return (P.inv[x.k] | 0) < x.n;
+      });
+      if (!miss.length) return false;
+      /* 모자란 재료마다 나오는 곳: 들어갈 수 있는 사냥터 (같은 사냥터면 지금 있는 곳 먼저) · 아니면 보스 */
+      var cz = curZone();
+      miss.forEach(function (x) {
+        dropsOf(x.k).forEach(function (src) {
+          if (src.t === B.t) return;
+          var zi = -1;
+          for (var i = 0; i < ZL.length; i++) if (ZL[i].t === src.t && zoneOpen(ZL[i]) && P.lv >= (ZL[i].need || 0)) zi = i;
+          var SB = zi < 0 ? bossByT(src.t) : null;
+          if (zi < 0 && (!SB || !bossAlive(SB.t))) return; /* 보스에게서 나오는 재료는 그 보스가 살아 있을 때만 (아니면 다른 재료의 보스) */
+          if (zi >= 0 && farmBan[zi] > now) return;
+          var sc = src.c * 100 + (zi >= 0 && zi === cz ? 50 : 0) + (zi >= 0 ? 0 : -20) - ((P.inv[x.k] | 0) / x.n) * 10;
+          if (!best || sc > best.sc) best = { zi: zi, B: SB, k: x.k, n: x.n, goal: B, sc: sc, miss: miss };
+        });
+      });
+      return !!best;
+    });
+    /* 파밍 사냥터에서 10분 안에 2번 죽으면 20분 쉼 */
+    if (best && best.zi >= 0) {
+      var dl = (deaths[best.zi] || []).filter(function (t) {
+        return now - t < 10 * 60000;
+      });
+      if (dl.length >= 2) {
+        farmBan[best.zi] = now + 20 * 60000;
+        deaths[best.zi] = [];
+        console.warn("[궁수 자동] 파밍 쉼: " + ZL[best.zi].n + " (10분 안에 2번 죽음)");
+        best = null;
+      }
+    }
+    farmCache.v = farmNow = best;
+    return best;
+  }
+  function farmTxt() {
+    var f = farmNow;
+    if (!f) return "";
+    var x = { k: f.k, n: f.n };
+    return " · " + f.goal.n + " 재료: " + ((ITEMS[x.k] && ITEMS[x.k].n) || x.k) + " " + (P.inv[x.k] | 0) + "/" + x.n + (f.miss.length > 1 ? " (모자란 재료 " + f.miss.length + "종)" : "");
+  }
+
   /* 지금 잡으러 갈 보스 */
   function wantBoss() {
     var sel = CFG.target || "auto";
     if (sel.indexOf("b:") === 0) {
       var B = bossByT(sel.slice(2));
-      return B && bossOk(B, true) ? B : null;
+      if (B && bossOk(B, true)) return B;
+      /* 입장 재료가 보스에게서 나오면(용암 드래곤 열쇠) 그 보스부터 */
+      var fb = farmPlan();
+      return fb && fb.B && bossOk(fb.B, true) ? fb.B : null;
     }
     if (sel !== "auto") return null;
     var here = curBossRoom();
@@ -2376,6 +2506,7 @@
     if (sel.indexOf("b:") === 0) {
       var SB = bossByT(sel.slice(2));
       hunt(cur);
+      if (farmNow && farmNow.zi === cur) return log(lastMsg.split(" · ")[0] + farmTxt());
       if (SB && !bossAlive(SB.t) && typeof bossLeftTxt === "function" && bossLeft(SB.t) > 0) {
         var lt = bossLeftTxt(SB.t);
         log(lastMsg.split(" · ")[0] + " · " + SB.n + " " + lt.at + " 등장 (" + lt.left + ")");
@@ -2384,6 +2515,7 @@
       return;
     }
     hunt(cur);
+    if (farmNow && farmNow.zi === cur) log(lastMsg.split(" · ")[0] + farmTxt());
   }
 
   /* ===== 다른 창을 보거나 창을 내려도 게임이 돌게 =====
@@ -2493,6 +2625,6 @@
       }
     };
     keepAlive();
-    window.__arcbotDebug = { bosses: function () { return BOSSES; }, wantBoss: wantBoss, bossOk: bossOk, dps: myDps, town: townJob, buy: buyList, enh: enhPlan, zones: function () { return ZL; }, base: baseZone, open: function (i) { return zoneOpen(ZL[i]); }, findPath: findPath, targetZone: targetZone, curZone: curZone, killT: killT, cfg: CFG, tgt: function () { return tgt; }, bg: function () { return bgSteps; }, msg: function () { return lastMsg; }, demote: demote, why: function () { return demoteWhy; } };
+    window.__arcbotDebug = { farm: farmPlan, needs: bossNeeds, drops: dropsOf, bosses: function () { return BOSSES; }, wantBoss: wantBoss, bossOk: bossOk, dps: myDps, town: townJob, buy: buyList, enh: enhPlan, zones: function () { return ZL; }, base: baseZone, open: function (i) { return zoneOpen(ZL[i]); }, findPath: findPath, targetZone: targetZone, curZone: curZone, killT: killT, cfg: CFG, tgt: function () { return tgt; }, bg: function () { return bgSteps; }, msg: function () { return lastMsg; }, demote: demote, why: function () { return demoteWhy; } };
   }
 })();
