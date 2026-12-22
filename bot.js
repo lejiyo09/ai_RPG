@@ -414,6 +414,10 @@
   }
   /* (x,y)까지 걸어가기. 도착하면 true.
      곧게 갈 수 있으면 바로 가고, 막혀 있을 때만 길찾기 (0.6초에 한 번까지) */
+  var meleeGo = true,
+    necWait = false,
+    joyPrev = null,
+    joyStuck = 0;
   function goTo(x, y, tol) {
     tol = tol || 18;
     if (Math.hypot(P.x - x, P.y - y) <= tol) {
@@ -1205,7 +1209,13 @@
           if (!clearLine(x, y - 4, tg.x, tg.y, 1)) sc -= 120;
         }
         /* 방금 가던 방향 유지 (왔다 갔다 방지) */
-        if (kiteDir) sc += 40 * (cx * kiteDir.x + cy * kiteDir.y);
+        if (kiteDir) {
+          var kd = cx * kiteDir.x + cy * kiteDir.y,
+            fresh = performance.now() - kiteT < 800;
+          sc += (fresh ? 70 : 40) * kd;
+          /* 방금 가던 쪽의 반대로 휙 도는 건 정말 위험할 때만 */
+          if (fresh && kd < -0.4) sc -= 90;
+        }
         sc -= st * 0.05;
         if (sc > bs) {
           bs = sc;
@@ -1448,14 +1458,34 @@
         /* 표시 끝, 쫓아오지 않음: 제자리에서 기다리며 소환수가 잡게 */
         log(ZL[zi].n + " 소환수가 싸우는 중 · Lv." + P.lv);
         atkHold = d < reach;
-        if (d > 160) goTo(m.x, m.y, 120);
+        /* 다가가기는 260 넘을 때부터, 멈추기는 170 안 (경계에서 들락날락 안 하게) */
+        if (d > 260) necWait = true;
+        else if (d < 170) necWait = false;
+        if (necWait) goTo(m.x, m.y, 150);
         else stopMove();
         useSkills(zi, m, d, dx, dy);
         return;
       }
       log(ZL[zi].n + " 사냥 중 · Lv." + P.lv);
-      if (d > reach - 18 || P.safe || !inZoneRect(P.x, P.y, zi, 6)) goTo(m.x, m.y, 20);
-      else stopMove();
+      /* 붙기: 몬스터 가운데가 아니라 칼끝 거리(reach-20) 자리로 · 멈춤/다시 걷기 사이에 여유(히스테리시스)를 둬서 한 걸음마다 멈췄다 가지 않게 */
+      var standD = Math.max(24, reach - 20);
+      var away = ((m.vx || 0) * dx + (m.vy || 0) * dy) / d; /* 몬스터가 멀어지는 빠르기 (뒷걸음 치는 궁수 해골 등) */
+      if (d > reach - 4 || P.safe || !inZoneRect(P.x, P.y, zi, 6) || (away > 8 && d > reach - 12)) meleeGo = true;
+      else if (d < reach - 16 && (away <= 8 || d < reach - 24)) meleeGo = false;
+      if (meleeGo) {
+        if (d > 140 || !clearLine(P.x, P.y, m.x, m.y, PR)) goTo(m.x, m.y, 20);
+        else {
+          /* 움직이는 몬스터는 0.4초 앞 자리로 (도착해서 멈췄다 다시 가는 것 없이 같이 걸음) */
+          var lead = away > 8 ? 0.4 : 0.15;
+          nav.path = null;
+          P.tx = m.x - (dx / d) * standD + (m.vx || 0) * lead;
+          P.ty = m.y - (dy / d) * standD + (m.vy || 0) * lead;
+          if (Math.hypot(P.tx - P.x, P.ty - P.y) < 8 && away <= 8) {
+            meleeGo = false;
+            stopMove();
+          }
+        }
+      } else stopMove();
       if (atkHold && !tgtFirstShot) tgtFirstShot = now;
       if (P.job === "nec" || P.job === "war") {
         useSkills(zi, m, d, dx, dy);
@@ -2460,7 +2490,8 @@
         aimAt = null;
         atkHold = false;
         endTarget(false);
-        if (chasers(400) > 0 || P.nd < 1) {
+        /* 쫓기면 바로 피하고, 쫓는 몬스터가 1.5초 동안 없어야 멈춤 (경계에서 갔다 섰다 안 하게) */
+        if (steady("flee", chasers(400) > 0 || P.nd < 1 ? 2 : 1, 1500, 2) === 2) {
           log("쫓기는 중 → 야영지로 피하는 중");
           var cp = campPt(czn);
           goTo(cp.x, cp.y, 30);
@@ -2606,9 +2637,20 @@
           if (md < 6) P.tx = null;
           else {
             jo = { on: JOY.on, x: JOY.x, y: JOY.y, px: P.x, py: P.y };
+            var ux = mx / md,
+              uy = my / md;
+            /* 방향을 부드럽게: 조금 꺾일 때는 이전 방향과 섞음 (크게 꺾을 때 = 피하기는 바로) */
+            if (joyPrev && ux * joyPrev.x + uy * joyPrev.y > 0.3 && md > 24) {
+              var bx = joyPrev.x * 0.45 + ux * 0.55,
+                by = joyPrev.y * 0.45 + uy * 0.55,
+                bl = Math.hypot(bx, by) || 1;
+              ux = bx / bl;
+              uy = by / bl;
+            }
+            joyPrev = { x: ux, y: uy };
             JOY.on = 1;
-            JOY.x = mx / md;
-            JOY.y = my / md;
+            JOY.x = ux;
+            JOY.y = uy;
           }
         }
       }
@@ -2620,8 +2662,13 @@
           JOY.x = jo.x;
           JOY.y = jo.y;
           /* 벽에 막혀 못 움직이면 목적지 지움 (옛 게임 클릭 이동과 같게) */
-          if (P.tx != null && Math.abs(P.x - jo.px) + Math.abs(P.y - jo.py) < 0.05 && !(P.stun > 0) && !P.sit) P.tx = null;
-        }
+          if (Math.abs(P.x - jo.px) + Math.abs(P.y - jo.py) < 0.05 && !(P.stun > 0) && !P.sit) {
+            if (++joyStuck >= 5 && P.tx != null) {
+              P.tx = null;
+              joyStuck = 0;
+            }
+          } else joyStuck = 0;
+        } else joyPrev = null;
       }
     };
     keepAlive();
