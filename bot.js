@@ -1088,6 +1088,18 @@
     lastMsg = s;
     if (uiS) uiS.textContent = s;
   }
+  var uiTab = null;
+  function setHidden(h) {
+    if (!ui) return;
+    ui.style.display = h ? "none" : "flex";
+    if (uiTab) {
+      uiTab.style.display = h ? "block" : "none";
+      uiTab.textContent = "🤖" + (CFG.on ? "" : " ⏸");
+    }
+    try {
+      localStorage.setItem("arcbot_hide", h ? "1" : "0");
+    } catch (e) {}
+  }
   function buildUI() {
     ui = document.createElement("div");
     ui.style.cssText =
@@ -1172,11 +1184,44 @@
     ui.appendChild(uiS);
     ui.appendChild(row);
     ui.appendChild(opt);
+    /* 패널 숨기기: – 버튼 또는 F9. 숨겨도 봇은 계속 돌아가고, 위 가운데 작은 🤖 탭(또는 F9)으로 다시 열어요 */
+    var hideB = document.createElement("button");
+    hideB.textContent = "–";
+    hideB.title = "패널 숨기기 (F9)";
+    hideB.style.cssText = "font:bold 12px sans-serif;border:0;border-radius:5px;padding:1px 7px;cursor:pointer;background:#5a4626;color:#ffe9b0";
+    hideB.onclick = function () {
+      hideB.blur();
+      setHidden(true);
+    };
+    ui.appendChild(hideB);
+    uiTab = document.createElement("div");
+    uiTab.style.cssText =
+      "position:fixed;top:2px;left:50%;transform:translateX(-50%);z-index:99999;font:13px sans-serif;padding:0 6px;border-radius:0 0 6px 6px;cursor:pointer;background:rgba(20,16,10,.55);border:1px solid rgba(160,122,58,.6);border-top:0;opacity:.55;display:none;user-select:none";
+    uiTab.title = "봇 패널 열기 (F9)";
+    uiTab.onclick = function () {
+      setHidden(false);
+    };
+    document.body.appendChild(uiTab);
+    window.addEventListener(
+      "keydown",
+      function (ev) {
+        if (ev.key === "F9") {
+          ev.preventDefault();
+          ev.stopPropagation();
+          setHidden(ui.style.display !== "none");
+        }
+      },
+      true
+    );
     document.body.appendChild(ui);
+    try {
+      if (localStorage.getItem("arcbot_hide") === "1") setHidden(true);
+    } catch (e) {}
     fillSel();
     paint();
   }
   function paint() {
+    if (uiTab) uiTab.textContent = "🤖" + (CFG.on ? "" : " ⏸");
     uiB.textContent = CFG.on ? { nec: "💀", war: "⚔", arc: "🏹" }[JOBK()] + " 자동 ON (F8)" : "자동 OFF (F8)";
     if (selJ) {
       var jj = JOBK();
